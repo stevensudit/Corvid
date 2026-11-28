@@ -143,7 +143,7 @@ using namespace invocables::implementation;
 // eligibility is not consulted.
 //
 // Nothing is lost. Inline storage of such a target already costs nothing at
-// runtime, and the one place it would save an allocation, `heap_only`,
+// runtime, and the one place it would save an allocation, `dynamic_only`,
 // promises a stable address, which a target stored nowhere could not keep.
 template<typename T>
 consteval storage_mode proxy_storage_mode_of(invocable_policy p) noexcept {
@@ -974,15 +974,15 @@ struct method_traits<M, R(Args...)> {
 // Empty table's relocate slot, with nothing to move.
 //
 // A thunk rather than a null slot, so that an empty proxy's `target` resolves
-// to its buffer, a valid address, rather than reading the heap pointer it
-// never wrote.
+// to its buffer, a valid address, rather than reading the pointer to a dynamic
+// block that it never wrote.
 inline void empty_relocate(void*, void*) noexcept {}
 
 // Copy thunks, present in the owning table only for copy-constructible
 // targets.
 //
 // Both return the copy's address. `inline_copy` copy-constructs `*from` into
-// the buffer at `to` (and the return is that same address); `heap_copy`
+// the buffer at `to` (and the return is that same address); `dynamic_copy`
 // allocates the copy, ignoring `to`. Either can throw (the target's copy
 // constructor, or the allocation), so unlike the other housekeeping thunks
 // they are not `noexcept`. The caller publishes the result only on success.
@@ -992,7 +992,7 @@ void* inline_copy(const void* from, void* to) {
 }
 
 template<typename T>
-void* heap_copy(const void* from, void* /*to*/) {
+void* dynamic_copy(const void* from, void* /*to*/) {
   return new T(*static_cast<const T*>(from));
 }
 
@@ -1949,18 +1949,19 @@ struct vtable_builder<facade<Es...>>
   // storage mode, which is what makes owning upcasts a pointer read (mirroring
   // `vtable_t::bases`).
   //
-  // A null `relocate` marks a heap-stored target, which moves by pointer
+  // A null `relocate` marks a dynamic target, which moves by pointer
   // steal rather than relocation. A null `copy` marks a target that is not
   // copy-constructible. `size` and `align` describe the target (its type
   // identity is `vt.type_tag`), so an adopting proxy can check the fit of an
   // erased arrival against its own buffer.
   //
   // The mode-changing pairs point across to the table's other-mode sibling:
-  // an inline-mode table carries `to_heap` (see `box`) plus `heap_table`,
-  // which is how a `heap_only` proxy adopts an erased inline arrival, and a
-  // heap-mode table carries `to_inline` (see `unbox`) plus `inline_table`
-  // (null when the target is not nothrow-move-constructible and so can never
-  // live inline), the un-boxing inverse for an `inline_only` proxy.
+  // an inline-mode table carries `to_dynamic` (see `box`) plus
+  // `dynamic_table`, which is how a `dynamic_only` proxy adopts an erased
+  // inline arrival, and a dynamic-mode table carries `to_inline` (see `unbox`)
+  // plus `inline_table` (null when the target is not
+  // nothrow-move-constructible and so can never live inline), the un-boxing
+  // inverse for an `inline_only` proxy.
   //
   // `ancestry` names the born family's birth ancestry for this mode (see
   // `ancestry_for`): the facade the target was constructed as plus every
@@ -1970,9 +1971,9 @@ struct vtable_builder<facade<Es...>>
     void (*destroy)(void*) noexcept {};
     void (*relocate)(void*, void*) noexcept {};
     void* (*copy)(const void*, void*){};
-    void* (*to_heap)(void*){};
+    void* (*to_dynamic)(void*){};
     void (*to_inline)(void*, void*) noexcept {};
-    const owning_vtable_t* heap_table{};
+    const owning_vtable_t* dynamic_table{};
     const owning_vtable_t* inline_table{};
     size_t size{};
     size_t align{};
@@ -2030,15 +2031,16 @@ struct vtable_builder<facade<Es...>>
       ovt.relocate = [](void* from, void* to) noexcept {
         relocate_inline(static_cast<T*>(from), to);
       };
-      ovt.to_heap = [](void* from) -> void* {
+      ovt.to_dynamic = [](void* from) -> void* {
         return box(static_cast<T*>(from));
       };
-      ovt.heap_table = &owning_vtable_for<F, Born, T, storage_mode::dynamic>;
+      ovt.dynamic_table =
+          &owning_vtable_for<F, Born, T, storage_mode::dynamic>;
       if constexpr (std::is_copy_constructible_v<T>)
         ovt.copy = &inline_copy<T>;
     } else {
       ovt.destroy = [](void* target) noexcept {
-        destroy_heap(static_cast<T*>(target));
+        destroy_dynamic(static_cast<T*>(target));
       };
       if constexpr (std::is_nothrow_move_constructible_v<T>) {
         ovt.to_inline = [](void* from, void* to) noexcept {
@@ -2047,7 +2049,8 @@ struct vtable_builder<facade<Es...>>
         ovt.inline_table =
             &owning_vtable_for<F, Born, T, storage_mode::inlined>;
       }
-      if constexpr (std::is_copy_constructible_v<T>) ovt.copy = &heap_copy<T>;
+      if constexpr (std::is_copy_constructible_v<T>)
+        ovt.copy = &dynamic_copy<T>;
     }
     return ovt;
   }

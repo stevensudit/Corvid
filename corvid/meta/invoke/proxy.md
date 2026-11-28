@@ -1097,9 +1097,9 @@ classDiagram
     }
     class proxy~F,Policy~ {
         -vtable_ : owning table pointer
-        -storage_area_ : inline buffer or heap pointer
+        -storage_area_ : inline buffer or pointer to a dynamic block
         +facade_t
-        +inline_size static, 0 under heap_only
+        +inline_size static, 0 under dynamic_only
         +call()
         +operator bool()
         +reset()
@@ -1107,7 +1107,7 @@ classDiagram
         +can_clone()
         +can_adopt() static, before a conversion
         +operator=(sibling&&) transplant, pre-flighted
-        +extract() heap allocation out
+        +extract() dynamic allocation out
         +try_downcast() rvalue, consumes on success
     }
     class shared_proxy~F~ {
@@ -1197,11 +1197,11 @@ Lent views carry the standard limitations of views. A view lent from an
 owning `proxy` is tied to the proxy's contents, not just its lifetime:
 ownership is exclusive, so removing or replacing the target (moving the
 proxy from, assigning over it, `extract`) invalidates the view, destroying
-an inline target in place and handing a heap target to an owner the view
-cannot track, and use after that is undefined behavior. A view lent from a
-`shared_proxy` follows the underlying object instead: the view never joins
-the ownership, but any owner keeps it valid, and code that must guarantee
-survival holds a `shared_proxy` copy rather than a view.
+an inline target in place and handing a dynamic target to an owner the
+view cannot track, and use after that is undefined behavior. A view lent
+from a `shared_proxy` follows the underlying object instead: the view
+never joins the ownership, but any owner keeps it valid, and code that
+must guarantee survival holds a `shared_proxy` copy rather than a view.
 
 ## Ownership and storage
 
@@ -1220,9 +1220,9 @@ later without touching existing registrations.)
 
 `proxy<F, Policy>` takes an `invocable_policy` NTTP whose default reproduces
 the baseline handle: a two-pointer inline buffer at `std::max_align_t`
-alignment, with heap fallback. A target stores inline when it fits the
+alignment, with dynamic fallback. A target stores inline when it fits the
 buffer, is no more strictly aligned, and is nothrow-move-constructible.
-Anything else is a unique-owned heap allocation. A default-constructed,
+Anything else is a unique-owned dynamic allocation. A default-constructed,
 moved-from, or reset proxy (`reset()`, or assigning `nullptr`) is empty,
 testable via `operator bool`, and calling through one runs the policy's
 empty-call behavior (see "Empty handles").
@@ -1237,10 +1237,10 @@ growing only (a target eligible for the default buffer stays eligible for
 every buffer). The `inline_size` must be a multiple of `inline_align`,
 since anything less would occupy the padded size anyway and waste the
 difference, and `padded_size` computes a conforming value from a byte
-budget. `storage` picks the strategy: `inline_or_heap` (the default),
+budget. `storage` picks the strategy: `inline_or_dynamic` (the default),
 `inline_only` (an ineligible target is a clean `static_assert` at
-construction), or `heap_only` (every target's address is stable, and the
-handle drops its buffer to become two words, like a view).
+construction), or `dynamic_only` (every target's address is stable, and
+the handle drops its buffer to become two words, like a view).
 
 A proxy's mode is `inlined` or `dynamic`. The shared vocabulary has a
 third value, `direct` (a stateless target stored nowhere), which
@@ -1248,7 +1248,7 @@ third value, `direct` (a stateless target stored nowhere), which
 address at every turn (views lend it, impls take a `T&`, `extract` and
 `shared_proxy` adopt the allocation), so a stateless target is stored like
 any other. `proxy::inline_size` reports the buffer's capacity, 0 under
-`heap_only`.
+`dynamic_only`.
 
 The chosen mode is baked into the owning table's identity. Tables are per
 (facade, birth facade, type, mode), and the mode discriminates the storage
@@ -1257,22 +1257,22 @@ downcasting, below.)
 
 Proxies of different facades and policies interconvert as rvalues through
 one converting constructor and its matching move assignment. The source's
-policy never forecloses a
-conversion: what matters is whether the destination can accommodate the
-target that actually arrives, decided per target at adoption time. The
-rule is `invocables::implementation::adoption_of`, one statement shared with
+policy never forecloses a conversion: what matters is whether the
+destination can accommodate the target that actually arrives, decided per
+target at adoption time. The rule is
+`invocables::implementation::adoption_of`, one statement shared with
 `flexi_function`, which answers with an `adoption` route. An inline
 arrival relocates into the buffer when it fits, and otherwise is boxed
-onto the heap. A heap arrival moves by pointer steal, or un-boxes into an
-`inline_only` proxy's buffer. An arrival with no home is refused. The
-owning table is the erased arrival's witness, supplying its size and
-alignment and whether it could live inline. (The fit check is purely
-compile-time when the destination's buffer dominates the source's, which
-covers every same-policy move.)
+into dynamic storage. A dynamic arrival moves by pointer steal, or
+un-boxes into an `inline_only` proxy's buffer. An arrival with no home is
+refused. The owning table is the erased arrival's witness, supplying its
+size and alignment and whether it could live inline. (The fit check is
+purely compile-time when the destination's buffer dominates the source's,
+which covers every same-policy move.)
 
 Exactly the conversions that might change the storage mode can throw: the
-boxing allocation, or `std::length_error` when an erased target cannot
-be stored inline and the policy forbids the heap. The latter is a real
+boxing allocation, or `std::length_error` when an erased target cannot be
+stored inline and the policy forbids dynamic storage. The latter is a real
 error path rather than a precondition, since the caller cannot inspect an
 erased target's size. A throw happens before anything moves, leaving the
 source intact.
@@ -1288,8 +1288,9 @@ its own target; the converting constructor has nothing to protect and
 skips it.
 
 The mode-changing thunks and the other-mode table cross-links live in the
-owning tables (`to_heap`/`to_inline`, pointing at the shared `box`/`unbox`
-in invocable_common.h), whose two modes reference each other by address.
+owning tables (`to_dynamic`/`to_inline`, pointing at the shared
+`box`/`unbox` in invocable_common.h), whose two modes reference each other
+by address.
 
 ### Empty handles
 
@@ -1343,7 +1344,7 @@ tables' base pointers lead to the base facades' empty tables of the same
 floor), mirroring costs no code at the lend sites. The one wrinkle is
 `relocate`. An empty owning table's is a no-op rather than null, so that
 `target` resolves to the buffer, a valid address the empty thunk never
-reads, instead of a heap pointer the proxy never wrote.
+reads, instead of a pointer to a dynamic block that the proxy never wrote.
 
 ### Owning upcast
 
@@ -1389,15 +1390,15 @@ pointers are never adopted and never exposed.
 
 `proxy<F>` constructs from a `std::unique_ptr<T>` (also spelled
 `make_proxy<F>(std::move(up))`), adopting the allocation as-is onto the
-heap path. Nothing is copied or moved, and the address stays stable. An
+dynamic path. Nothing is copied or moved, and the address stays stable. An
 `inline_only` proxy instead un-boxes the target into its buffer, the fit
 being a compile-time fact here since the type is concrete.
 
 `extract<T>()` is the inverse. It verifies `T` against the table's type
 tag at runtime (the address of a per-type static). On a mismatch or an
 empty proxy, the result is null and the proxy is untouched. It hands a
-heap allocation over as-is, and moves an inline target onto the heap
-first.
+dynamic allocation over as-is, and moves an inline target into dynamic
+storage first.
 
 A `unique_ptr` converts to `shared_ptr`, so this also buys the shared
 tier's interop. The shared tier's own inverse is `try_share<T>()`, verified
@@ -1523,13 +1524,13 @@ semantics C++ code already assumes. What is conceded is minor: the std
 control block is larger than a minimal refcount, and its counts are
 atomic whether or not the sharing crosses threads.
 
-Unique ownership converts into shared, consuming the proxy. A heap-stored
+Unique ownership converts into shared, consuming the proxy. A dynamic
 target is adopted with its allocation intact, the owning table's destroy
-slot becoming the control block's deleter. An inline target moves onto
-the heap first. On a control-block allocation failure, the target is destroyed
-rather than leaked and the source is left empty. That is `shared_ptr`'s
-own contract for its deleter-taking constructors, and a weaker guarantee
-than proxy-to-proxy conversions.
+slot becoming the control block's deleter. An inline target moves into
+dynamic storage first. On a control-block allocation failure, the target
+is destroyed rather than leaked and the source is left empty. That is
+`shared_ptr`'s own contract for its deleter-taking constructors, and a
+weaker guarantee than proxy-to-proxy conversions.
 
 The reverse conversion deliberately does not exist, statically. Unique
 ownership cannot be recovered from a shared target, even at a use count of
@@ -1668,14 +1669,15 @@ The umbrella "proxy.h" deliberately leaves `proxy_format.h` out, so
   break.
 - The owning table carries housekeeping slots in addition to the facade
   methods, the analog of Rust's drop glue: destroy, relocate (null marking
-  the heap mode), copy (null marking an uncloneable target), the target's
-  footprint for adoption, the mode-changing pair and other-mode sibling
-  for boxing and un-boxing, the birth ancestry for `try_downcast`, and the
-  direct bases' owning tables for the owning upcast. The view table
-  carries none of the lifetime machinery, which is why the view was built
-  first. Its three slots beyond dispatch are the view-ancestry pointer for
-  its own `try_downcast`, the type tag that `extract` and `try_share`
-  verify against, and the direct bases' view tables for the view upcast.
+  the dynamic mode), copy (null marking an uncloneable target), the
+  target's footprint for adoption, the mode-changing pair and other-mode
+  sibling for boxing and un-boxing, the birth ancestry for `try_downcast`,
+  and the direct bases' owning tables for the owning upcast. The view
+  table carries none of the lifetime machinery, which is why the view was
+  built first. Its three slots beyond dispatch are the view-ancestry
+  pointer for its own `try_downcast`, the type tag that `extract` and
+  `try_share` verify against, and the direct bases' view tables for the
+  view upcast.
 - Const is handled on two axes. Every handle is deep-const as an instance:
   only const-qualified methods dispatch through a const handle, enforced
   by a constraint on the const `call` overload. For the copyable views
@@ -1849,14 +1851,14 @@ adds housekeeping slots, the analog of Rust's drop glue. Null encodes
 absent capability throughout:
 
 - `destroy`, `relocate`, `copy`: destruction, buffer-to-buffer move
-  (null marks a heap-mode table, whose target moves by pointer steal),
+  (null marks a dynamic-mode table, whose target moves by pointer steal),
   and cloning (null marks an uncopyable target, which is what
   `can_clone` reads).
-- `to_heap` + `heap_table`, `to_inline` + `inline_table`: the mode-changing
-  pairs. Each mode's table points across at its sibling of the other
-  mode, so an adopting proxy can box an inline arrival or un-box a
-  heap one and land on the right table (`inline_table` is null for a target
-  that can never live inline, lacking a nothrow move).
+- `to_dynamic` + `dynamic_table`, `to_inline` + `inline_table`: the
+  mode-changing pairs. Each mode's table points across at its sibling of
+  the other mode, so an adopting proxy can box an inline arrival or un-box
+  a dynamic one and land on the right table (`inline_table` is null for a
+  target that can never live inline, lacking a nothrow move).
 - `size`, `align`: the target's footprint, which is how `can_adopt`
   checks an erased arrival against a buffer (its identity is the embedded
   table's `type_tag`).
@@ -1873,21 +1875,21 @@ buffer (see "Empty handles").
 flowchart LR
     subgraph P["proxy of marshal"]
         VP2["vtable_: owning table pointer"]
-        SB["storage_area_: inline buffer or heap pointer"]
+        SB["storage_area_: inline buffer or pointer to a dynamic block"]
     end
     subgraph OS["inline-mode owning table"]
         V1["vt: embedded dispatch table"]
         L1["destroy, relocate, copy"]
-        X1["to_heap + heap sibling"]
+        X1["to_dynamic + dynamic sibling"]
         I1["size, align"]
         N1["ancestry (inline), bases"]
     end
-    subgraph OH["heap-mode owning table"]
+    subgraph OH["dynamic-mode owning table"]
         V2["vt: embedded dispatch table"]
         L2["destroy, copy (relocate null)"]
         X2["to_inline + inline sibling"]
         I2["size, align"]
-        N2["ancestry (heap), bases"]
+        N2["ancestry (dynamic), bases"]
     end
     VP2 --> OS
     X1 -.-> OH
@@ -1960,7 +1962,7 @@ What worked:
   and no opt-in stays non-proxiable (`cowboy` in the test), and
   `validate_api` closed the one silent-drift hole the hand-written sugar
   opened.
-- The handles stay lean: views are two pointers, a `heap_only` proxy is
+- The handles stay lean: views are two pointers, a `dynamic_only` proxy is
   two words, and the `api` mixin is stateless, so the sugar costs no
   storage anywhere (except the MS-ABI diamond padding word noted under
   "Composition").
@@ -2012,8 +2014,8 @@ already pinned.
    dispatch-table synthesis is exercised in isolation: the conformance
    concepts, const methods, reference returns, heterogeneous containers,
    and the `"name"_method` UDL.
-2. Ownership basics. The owning `proxy` with inline storage and heap fallback,
-   `noexcept` method flavors, deep const on every handle,
+2. Ownership basics. The owning `proxy` with inline storage and dynamic
+   fallback, `noexcept` method flavors, deep const on every handle,
    `const_proxy_view`, and the self-conformance invariant.
 3. Sugar and composition. The `api` mixin, `validate_api` at registration,
    and the first `extends` round: flattened dispatch, per-facade
@@ -2114,7 +2116,7 @@ shared policy vocabulary follows the same rule from its own non-inline
 namespace, `corvid::meta::invocables`: `invocable_policy`, `on_empty`,
 `constant_fn`, and `runtime_fn` are exported. `storage_policy` and the rest
 stay home, reached through `invocable_policy`'s fluent starting points
-(`basic`, `heap`, `fixed`) or qualified.
+(`basic`, `dynamic`, `fixed`) or qualified.
 
 The family stays out of the `meta.h` umbrella to limit include weight
 (the formatting.h precedent). Include `corvid/meta/invoke/proxy.h`
@@ -2278,15 +2280,15 @@ site rather than merely equivalent.
 
 Allocator plumbing would thread a user allocator through the owning tier
 (ngcpp's `allocate_proxy`): allocate the target through it, remember it,
-free through it, use it for clones and boxing. The heap mode here is
-plain `new`/`delete`, and an allocator would infect the whole
-owning-table ABI. `destroy`, `copy`, `to_heap`, and `to_inline` would all
-need to reach it, meaning per-instance storage or per-allocator table
-families, plus an allocator-compatibility axis on every adoption. The
-allocation story runs through policy instead: hot targets live inline
-when inline, `inline_only` outlaws the heap outright, `make_shared_proxy`
-already gets the one-allocation layout, and a target that must live in
-an arena can stay there and be viewed, since views do not own.
+free through it, use it for clones and boxing. The dynamic mode here is
+plain `new`/`delete`, and an allocator would infect the whole owning-table
+ABI. `destroy`, `copy`, `to_dynamic`, and `to_inline` would all need to
+reach it, meaning per-instance storage or per-allocator table families,
+plus an allocator-compatibility axis on every adoption. The allocation
+story runs through policy instead: hot targets live inline when inline,
+`inline_only` outlaws dynamic storage outright, `make_shared_proxy`
+already gets the one-allocation layout, and a target that must live in an
+arena can stay there and be viewed, since views do not own.
 
 RTTI is capped at two narrow identities, both address compares of
 byte-sized statics: `type_tag_v<T>` lets `extract<T>` and `try_share<T>` verify the

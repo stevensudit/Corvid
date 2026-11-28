@@ -18,6 +18,7 @@
 #include <concepts>
 #include <format>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -406,6 +407,124 @@ TEST_CASE("Text comparison is noexcept exactly when the conversion is",
   // A literal is left unpinned. The pointer constructor of
   // `std::basic_string_view` is `noexcept` in some standard libraries and not
   // in others.
+}
+
+#pragma endregion
+#pragma region Null strings
+
+// A text source that reports null through its `null` member while converting
+// to a view that is empty and not null.
+struct null_reporting_text {
+  bool is_null{};
+  [[nodiscard]] constexpr bool null() const noexcept { return is_null; }
+  constexpr operator std::string_view() const noexcept { return ""sv; }
+};
+
+TEST_CASE("is_null_string recognizes every kind of null",
+    "[StringViewWrapperTest]") {
+  // `nullptr` itself.
+  static_assert(is_null_string(nullptr));
+
+  // A pointer to characters, const or not, of any character type.
+  const char* const null_ptr{};
+  char* const null_mutable_ptr{};
+  const char16_t* const null_wide_ptr{};
+  char buffer[]{"abc"};
+  CHECK(is_null_string(null_ptr));
+  CHECK(is_null_string(null_mutable_ptr));
+  CHECK(is_null_string(null_wide_ptr));
+  CHECK_FALSE(is_null_string(static_cast<const char*>(buffer)));
+  CHECK_FALSE(is_null_string(static_cast<char*>(buffer)));
+  CHECK_FALSE(is_null_string(""));
+  CHECK_FALSE(is_null_string(buffer));
+
+  // An object with a `null` member.
+  static_assert(is_null_string(opt_string_view{}));
+  static_assert(is_null_string(0_csv));
+  static_assert(!is_null_string(""_optsv));
+  static_assert(!is_null_string("abc"_csv));
+  static_assert(is_null_string(null_reporting_text{.is_null = true}));
+  static_assert(!is_null_string(null_reporting_text{}));
+
+  // Only a `null` that returns `bool` is asked, and the answer is `noexcept`
+  // exactly when that member is.
+  struct counting_null {
+    int null_count = 1;
+    [[nodiscard]] constexpr int null() const noexcept { return null_count; }
+  };
+  struct throwing_null {
+    bool is_null = true;
+    [[nodiscard]] constexpr bool null() const { return is_null; }
+  };
+  static_assert(!is_null_string(counting_null{}));
+  static_assert(is_null_string(throwing_null{}));
+  static_assert(noexcept(is_null_string(opt_string_view{})));
+  static_assert(!noexcept(is_null_string(throwing_null{})));
+
+  // A `std::optional`, whatever it holds.
+  static_assert(is_null_string(std::optional<std::string_view>{}));
+  static_assert(is_null_string(std::optional<std::string>{}));
+  static_assert(!is_null_string(std::optional{"abc"sv}));
+  CHECK_FALSE(is_null_string(std::optional{"abc"s}));
+
+  // A `std::basic_string_view`, by its `data`.
+  static_assert(is_null_string(std::string_view{}));
+  static_assert(is_null_string(std::u32string_view{}));
+  static_assert(!is_null_string(""sv));
+  static_assert(!is_null_string("abc"sv));
+
+  // A smart pointer to characters.
+  CHECK(is_null_string(std::unique_ptr<char[]>{}));
+  CHECK(is_null_string(std::shared_ptr<char[]>{}));
+  CHECK(is_null_string(std::unique_ptr<const char[]>{}));
+  CHECK_FALSE(is_null_string(std::make_unique<char[]>(4)));
+  CHECK_FALSE(is_null_string(std::make_shared<char[]>(4)));
+
+  // Nothing else is null, a string that cannot be least of all.
+  CHECK_FALSE(is_null_string(std::string{}));
+  CHECK_FALSE(is_null_string("abc"s));
+  static_assert(!is_null_string(42));
+  CHECK_FALSE(is_null_string(std::unique_ptr<int>{}));
+}
+
+TEST_CASE("A null string on the right compares as empty",
+    "[StringViewWrapperTest]") {
+  const char* const null_ptr{};
+  const opt_string_view null_view{};
+  const opt_string_view empty_view{""};
+  const opt_string_view whole{"abc"};
+
+  // A null pointer is never handed to `std::string_view`.
+  CHECK(null_view == null_ptr);
+  CHECK(empty_view == null_ptr);
+  CHECK(whole != null_ptr);
+  CHECK(null_ptr == null_view);
+  CHECK((whole <=> null_ptr) > 0);
+  CHECK((null_view <=> null_ptr) == 0);
+  CHECK(0_csv == null_ptr);
+  CHECK("abc"_csv != null_ptr);
+
+  // A `null` member is believed over the conversion.
+  CHECK(null_view == null_reporting_text{.is_null = true});
+  CHECK(empty_view == null_reporting_text{.is_null = true});
+  CHECK(whole != null_reporting_text{.is_null = true});
+  static_assert(""_optsv == null_reporting_text{.is_null = true});
+}
+
+TEST_CASE("Assignment from a null string yields null",
+    "[StringViewWrapperTest]") {
+  // The source's view is empty but not null, so only its `null` member can say
+  // that it is null.
+  opt_string_view target{"abc"};
+  target = null_reporting_text{.is_null = true};
+  CHECK(target.null());
+
+  target = null_reporting_text{};
+  CHECK(target.empty());
+  CHECK_FALSE(target.null());
+
+  target = 0_csv;
+  CHECK(target.null());
 }
 
 #pragma endregion

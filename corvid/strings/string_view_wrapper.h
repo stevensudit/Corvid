@@ -34,6 +34,67 @@
 
 namespace corvid { inline namespace stringviewwrapper {
 
+#pragma region is_null_string
+
+namespace details {
+
+// Whether `T` has a `null` member to ask, returning `bool`.
+template<typename T>
+concept NullReporting = requires(const T& s) {
+  { s.null() } -> std::same_as<bool>;
+};
+
+// Whether `T` holds a pointer to characters and returns it from `get`, as
+// `std::unique_ptr<char[]>` does.
+template<typename T>
+concept CharTypePointerHolder = requires(const T& s) {
+  { s.get() } -> CharTypePointer;
+};
+
+} // namespace details
+
+// `is_null_string` determines whether `s` counts as a null string, which is
+// distinct from an empty one.
+//
+// These are null: `nullptr` itself, an object whose `null` member returns
+// true, an empty `std::optional`, a `std::basic_string_view` whose `data` is
+// null, and a null pointer to characters, whether raw or returned by the `get`
+// of a smart pointer. Nothing else is. A `null` member, when there is one,
+// outranks `get`.
+[[nodiscard]] constexpr bool is_null_string(std::nullptr_t) noexcept {
+  return true;
+}
+template<details::NullReporting T>
+[[nodiscard]] constexpr bool
+is_null_string(const T& s) noexcept(noexcept(s.null())) {
+  return s.null();
+}
+template<typename T>
+[[nodiscard]] constexpr bool
+is_null_string(const std::optional<T>& s) noexcept {
+  return !s;
+}
+template<typename CharT, typename Traits>
+[[nodiscard]] constexpr bool
+is_null_string(std::basic_string_view<CharT, Traits> s) noexcept {
+  return !s.data();
+}
+template<CharTypePointer T>
+[[nodiscard]] constexpr bool is_null_string(const T& s) noexcept {
+  return !s;
+}
+template<details::CharTypePointerHolder T>
+requires(!details::NullReporting<T>)
+[[nodiscard]] constexpr bool
+is_null_string(const T& s) noexcept(noexcept(s.get())) {
+  return !s.get();
+}
+template<typename T>
+[[nodiscard]] constexpr bool is_null_string(const T&) noexcept {
+  return false;
+}
+
+#pragma endregion
 #pragma region string_view_wrapper
 
 // Whether `T` declares `compares_by_identity`, opting out of the content
@@ -67,8 +128,8 @@ concept IdentityCompared = requires { requires T::compares_by_identity; };
 //   and `as_optional`), so the result still carries the child's invariants;
 //   `swap` is likewise `child_t`-typed so a constrained child can't be
 //   corrupted by a sibling.
-// - Operations that reslice the view (`substr`, `remove_prefix`,
-// `remove_suffix`) are not universally safe (they break `enum_name`, and
+// - Operations that reslice the view (`substr`, `subview`, `remove_prefix`,
+//   `remove_suffix`) are not universally safe (they break `enum_name`, and
 //   suffix removal breaks `cstring_view`), so they belong in the children.
 template<typename Child, CharType CharT = char>
 class string_view_wrapper {
@@ -283,21 +344,22 @@ public:
   }
 
   // Content comparison against anything viewable as `std::string_view`. `null`
-  // and `empty` compare equal here; use `same` to tell them apart. A child
-  // that compares by identity opts out and supplies its own operators.
+  // and `empty` compare equal here; use `same` to tell them apart. A null
+  // string on the right, such as a null `const char*`, compares as empty. A
+  // child that compares by identity opts out and supplies its own operators.
   template<typename T>
   requires std::convertible_to<const T&, view_t> &&
            (!IdentityCompared<child_t>)
-  [[nodiscard]] friend constexpr bool
-  operator==(const child_t& l, const T& r) noexcept(noexcept(view_t{r})) {
-    return l.view() == view_t{r};
+  [[nodiscard]] friend constexpr bool operator==(const child_t& l,
+      const T& r) noexcept(noexcept(from_viewable(r))) {
+    return (l.view() == from_viewable(r));
   }
   template<typename T>
   requires std::convertible_to<const T&, view_t> &&
            (!IdentityCompared<child_t>)
-  [[nodiscard]] friend constexpr auto
-  operator<=>(const child_t& l, const T& r) noexcept(noexcept(view_t{r})) {
-    return l.view() <=> view_t{r};
+  [[nodiscard]] friend constexpr auto operator<=>(const child_t& l,
+      const T& r) noexcept(noexcept(from_viewable(r))) {
+    return l.view() <=> from_viewable(r);
   }
 
   friend std::basic_ostream<char_t>&
@@ -344,6 +406,13 @@ protected:
   from_ptr(const char_t* ps, size_type l) {
     if (!ps && l) l = 0;
     return view_t{ps, l};
+  }
+
+  // Null string maps to the null (default) instance, without being converted.
+  template<typename T>
+  [[nodiscard]] static constexpr view_t from_viewable(const T& r) noexcept(
+      noexcept(is_null_string(r)) && noexcept(view_t{r})) {
+    return is_null_string(r) ? view_t{} : view_t{r};
   }
 
 #pragma endregion

@@ -25,8 +25,8 @@
 #include "concepts.h"
 #include "formatting.h"
 
-// Forward declaration so `cview()` can name the return type without pulling
-// in the strings band. Using `cview()` requires including cstring_view.h.
+// Forward declaration so `c_view()` can name the return type without pulling
+// in the strings band. Using `c_view()` requires including cstring_view.h.
 namespace corvid { inline namespace cstringview {
 template<typename T>
 class basic_cstring_view;
@@ -130,7 +130,7 @@ struct basic_fixed_string {
   // A fixed string is necessarily terminated. Only declared here; callers must
   // include "cstring_view.h".
   [[nodiscard]] constexpr basic_cstring_view<std::basic_string_view<char_t>>
-  cview() const noexcept { // NOLINT(bugprone-exception-escape)
+  c_view() const noexcept { // NOLINT(bugprone-exception-escape)
     return basic_cstring_view<std::basic_string_view<char_t>>{do_not_use,
         N + 1};
   }

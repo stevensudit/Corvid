@@ -7,17 +7,17 @@ and `flexi_function`.
 ## Landed: proxy catch-up
 
 `flexi_function<Sig, Policy>` generalizes `fixed_function` over
-`invocable_policy` (inline-only, inline-or-heap, heap-only storage, plus the
-empty-call behavior), with `fixed_function` reduced to the `inline_only`
-alias. The wrapper is landed and green, and `proxy` caught up with the
-shared contract, in this order:
+`invocable_policy` (inline-only, inline-or-dynamic, dynamic-only storage,
+plus the empty-call behavior), with `fixed_function` reduced to the
+`inline_only` alias. The wrapper is landed and green, and `proxy` caught
+up with the shared contract, in this order:
 
 - Landed: the vocabulary sweep in `proxy.h` / `proxy.md`. The owning
-  table's mode-changing slots are `to_heap`/`to_inline` with their
-  `heap_table`/`inline_table` siblings, the copy thunks are
-  `heap_copy`/`inline_copy`, and the prose says "boxed" for an
-  inline-to-heap move, agreeing with the shared policy vocabulary
-  (inline_size / inline_align / inline_only / inline_or_heap) and the
+  table's mode-changing slots are `to_dynamic`/`to_inline` with their
+  `dynamic_table`/`inline_table` siblings, the copy thunks are
+  `dynamic_copy`/`inline_copy`, and the prose says "boxed" for an
+  inline-to-dynamic move, agreeing with the shared policy vocabulary
+  (inline_size / inline_align / inline_only / inline_or_dynamic) and the
   wrapper. Nothing in proxy says "sbo" or "re-boxed" now.
 - Landed: `const_shared_proxy` and `const_weak_proxy`, the shared tier's
   guarantee-level constness, mirroring `const_proxy_view`, with a
@@ -34,8 +34,9 @@ shared contract, in this order:
   target stored nowhere has nothing to offer them, and the two payoffs
   direct brings `flexi_function` do not transfer: a proxy call is already
   one thunk with `T` known, and an empty target already costs nothing
-  inline. The one allocation it would save, under `heap_only`, would break
-  that policy's stable-address promise. `implementation::proxy_storage_mode_of` says so.
+  inline. The one allocation it would save, under `dynamic_only`, would
+  break that policy's stable-address promise.
+  `implementation::proxy_storage_mode_of` says so.
 - Ruled out (2026-08-26): a reference qualifier on a `method` signature.
   `flexi_function` binds `this` on `&` and `&&` because the wrapper is the
   callable, so the two value categories are one (`std::move_only_function`'s
@@ -144,55 +145,58 @@ answers had been written twice. The shared parts now live in
   factoring only where the two coincide (the proxy handles also vary among
   themselves, so not everything that looks alike is the same thing), found
   four borders and landed them. `invocable_policy` answers
-  `admits_inline()`, `admits_heap()`, `buffer_size()`, and `buffer_align()`,
-  replacing the `storage` comparisons spelled at each site (one remains,
-  in `is_fixed_function_v`, which asks for `inline_only` by name) and the
-  buffer geometry each owner derived for itself. The adoption rule is one
-  statement, `implementation::adoption_of` (over `fits_inline`, the value-level
+  `admits_inline()`, `admits_dynamic()`, `buffer_size()`, and
+  `buffer_align()`, replacing the `storage` comparisons spelled at each
+  site (one remains, in `is_fixed_function_v`, which asks for
+  `inline_only` by name) and the buffer geometry each owner derived for
+  itself. The adoption rule is one statement,
+  `implementation::adoption_of` (over `fits_inline`, the value-level
   eligibility test `is_inline_eligible` now calls), answering with an
   `adoption` route: `flexi_thunks::lifespan_impl` and `proxy::do_adopt`
   (one switch, replacing `do_take_inline`/`do_take_heap`, its
-  `adoption_for` reading the table's `relocate`/`to_inline`/`size`/`align` as
-  the erased arrival's witnesses) act on the route, and both `can_adopt`s
-  are `!= refuse`. The housekeeping primitives live in invocable_common.h
-  as `destroy_inline`, `destroy_heap`, `relocate_inline`, `box`, and
-  `unbox`: proxy's owning tables point at them (in place of `sbo_destroy`,
-  `heap_destroy`, `sbo_relocate`, `sbo_to_heap`, `heap_to_sbo`), and
-  flexi's `move_inlined`/`move_dynamic`/`do_destroy` call them. Both owners
-  keep an `implementation::storage_area<Size, Align>` union named `storage_area_`
-  (the byte-array/union distinction that separated the names is gone, as
-  ruled), and flexi's thunks work over the erased `void*` throughout, so
-  the heap pointer is read and written as the pointer it is instead of
-  through a `reinterpret_cast` of the byte array. Left alone, as different
-  things or bare one-liners with their own messages: the empty-state
-  reinstall after a move, the policy-validity and store-time asserts, and
-  the accessors flexi has and proxy lacks. Review notes, applied: the two
-  owners' `implementation` namespaces take the shared `implementation` in
-  whole with one using-directive (symbol-by-symbol is for publishing
-  outward, not for pulling one internal namespace into another); the
-  shared housekeeping primitives are
-  typed on the target (`T*` in, a `void*` destination only for raw buffer
-  space), flexi's thunks re-type the erased storage at entry (`stored_fn`
-  returns `F*`, and `store_block` is the one place a block's address is
-  erased into the pointer slot), and proxy erases at its table slots with
-  lambdas, the last place the type is seen; the `storage_area` pointer is a
-  `void*` because the storage is one member of an owner that holds any
-  target type, so neither owner can name the type there. The shared headers
-  no longer enumerate their callers as "both owners": they are lower than
-  `proxy` and `flexi_function` and must not presume to know who uses them
-  (a copyable sibling of `flexi_function` is a live prospect). flexi's
-  pointer-slot `static_assert` covers every policy with a buffer, since
-  the union would otherwise silently grow to a pointer's size. Both owners
-  report inline capacity as 0 under `heap_only` (`proxy::inline_size` now
-  agrees with `flexi_function::inline_size`, renamed from `storage_size`
-  for the same reason): the pointer kept in the buffer's place is not
-  capacity, and `invocable_policy::buffer_size()` is the byte count for
-  anyone who wants that instead. The internal namespace of all three
-  headers is `implementation`, not `details`. The shared one went first,
-  because a `details` namespace is private to its file, so importing from
-  one is a smell, while working parts an owner builds on are semi-private
-  and may be imported whole; the two owners followed (2026-09-01) so that
-  one name serves the whole band.
+  `adoption_for` reading the table's `relocate`/`to_inline`/`size`/`align`
+  as the erased arrival's witnesses) act on the route, and both
+  `can_adopt`s are `!= refuse`. The housekeeping primitives live in
+  invocable_common.h as `destroy_inline`, `destroy_dynamic`,
+  `relocate_inline`, `box`, and `unbox`: proxy's owning tables point at
+  them (in place of `sbo_destroy`, `heap_destroy`, `sbo_relocate`,
+  `sbo_to_heap`, `heap_to_sbo`), and flexi's
+  `move_inlined`/`move_dynamic`/`do_destroy` call them. Both owners keep
+  an `implementation::storage_area<Size, Align>` union named
+  `storage_area_` (the byte-array/union distinction that separated the
+  names is gone, as ruled), and flexi's thunks work over the erased
+  `void*` throughout, so the pointer to a dynamic block is read and
+  written as the pointer it is instead of through a `reinterpret_cast` of
+  the byte array. Left alone, as different things or bare one-liners with
+  their own messages: the empty-state reinstall after a move, the
+  policy-validity and store-time asserts, and the accessors flexi has and
+  proxy lacks. Review notes, applied: the two owners' `implementation`
+  namespaces take the shared `implementation` in whole with one
+  using-directive (symbol-by-symbol is for publishing outward, not for
+  pulling one internal namespace into another); the shared housekeeping
+  primitives are typed on the target (`T*` in, a `void*` destination only
+  for raw buffer space), flexi's thunks re-type the erased storage at
+  entry (`stored_fn` returns `F*`, and `store_block` is the one place a
+  block's address is erased into the pointer slot), and proxy erases at
+  its table slots with lambdas, the last place the type is seen; the
+  `storage_area` pointer is a `void*` because the storage is one member of
+  an owner that holds any target type, so neither owner can name the type
+  there. The shared headers no longer enumerate their callers as "both
+  owners": they are lower than `proxy` and `flexi_function` and must not
+  presume to know who uses them (a copyable sibling of `flexi_function` is
+  a live prospect). flexi's pointer-slot `static_assert` covers every
+  policy with a buffer, since the union would otherwise silently grow to a
+  pointer's size. Both owners report inline capacity as 0 under
+  `dynamic_only` (`proxy::inline_size` now agrees with
+  `flexi_function::inline_size`, renamed from `storage_size` for the same
+  reason): the pointer kept in the buffer's place is not capacity, and
+  `invocable_policy::buffer_size()` is the byte count for anyone who wants
+  that instead. The internal namespace of all three headers is
+  `implementation`, not `details`. The shared one went first, because a
+  `details` namespace is private to its file, so importing from one is a
+  smell, while working parts an owner builds on are semi-private and may
+  be imported whole; the two owners followed (2026-09-01) so that one name
+  serves the whole band.
 
 ## Landed: empty calls for proxy
 
@@ -305,7 +309,7 @@ storage mode plus two spellings, with the mechanism in
   type is `is_direct_eligible` (no data members, trivial default construction
   and destruction) is stored nowhere: the invoke thunk names an instance
   the object model requires and the optimizer erases, the lifespan thunk
-  has nothing to size, destroy, or move, and every policy, `heap_only`
+  has nothing to size, destroy, or move, and every policy, `dynamic_only`
   included, allocates nothing for it. `size()` reports 0. The lifespan
   refusal sentinel moved off 0 (`flexi_thunks::refusal`) to make that
   honest.
@@ -329,7 +333,7 @@ Landed alongside, from the same conversation: the template order is now
 `flexi_function<Sig, Policy = invocable_policy::basic>` and
 `fixed_function<Sig, Size>` with the default `Size` the two-pointer pair
 plus the default buffer; and `invocable_policy` is spelled fluently from
-`basic`, `heap`, and `fixed` through `with(on_empty)`,
+`basic`, `dynamic`, and `fixed` through `with(on_empty)`,
 `with(policy_enforcement)`, and `with_storage_size` (with an optional
 alignment set alongside the size, replacing a separate `with_alignment`).
 
@@ -345,6 +349,21 @@ direct-only `flexi_function`, two pointers and an `empty_t` storage area
 (`maybe_t`, under `CORVID_NO_UNIQUE_ADDRESS`), holding only `direct`
 targets. A proxy still refuses an empty buffer, having no
 `direct` mode.
+
+## Landed: a storage policy shared beyond invocables
+
+`storage_policy` moved out of `invocable_policy.h` into
+[storage_policy.h](storage_policy.h), directly in `corvid::meta`, so that
+a policy struct outside `invocables` can carry the same enum. With the
+move, the vocabulary says "dynamic" where it said "heap". The enumerators
+are `dynamic_only` and `inline_or_dynamic`, the fluent starting point is
+`invocable_policy::dynamic`, the policy answers `admits_dynamic()`, and
+the housekeeping names are `destroy_dynamic`, `to_dynamic`,
+`dynamic_table`, and `dynamic_copy`. The sections above use the new names
+throughout, except where they list names that an earlier pass replaced.
+What each choice means for an invocable owner is documented on
+`invocable_policy`, because the enum's own comment is written for any
+owner.
 
 ## Open: refactors deferred from the final review
 

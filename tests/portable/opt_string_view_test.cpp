@@ -15,6 +15,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -23,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -530,6 +532,29 @@ TEST_CASE("Assignment", "[OptStringViewTest]") {
     w = nullptr;
     CHECK(w.null());
   }
+}
+
+#pragma endregion
+#pragma region Reslicing
+
+TEST_CASE("Reslicing", "[OptStringViewTest]") {
+  const opt_string_view whole{"hello world"};
+
+  // On a view, `subview` is `substr` under another name. Both keep the type.
+  static_assert(std::same_as<decltype(whole.substr(0)), opt_string_view>);
+  static_assert(std::same_as<decltype(whole.subview(0)), opt_string_view>);
+  CHECK(whole.subview(6) == "world");
+  CHECK(whole.subview(0, 5) == "hello");
+  CHECK(whole.subview().identical(whole));
+  CHECK(whole.subview(6).identical(whole.substr(6)));
+  CHECK_THROWS_AS(whole.subview(12), std::out_of_range);
+  static_assert("hello world"_optsv.subview(6, 3) == "wor"sv);
+
+  // A slice of null is null. An empty slice of anything else is not.
+  CHECK(opt_string_view{}.substr().null());
+  CHECK(opt_string_view{}.subview().null());
+  CHECK(whole.subview(whole.size()).empty());
+  CHECK_FALSE(whole.subview(whole.size()).null());
 }
 
 #pragma endregion

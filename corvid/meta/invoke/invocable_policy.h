@@ -22,6 +22,7 @@
 
 #include "../bool_enums.h"
 #include "../padding.h"
+#include "../storage_policy.h"
 
 namespace corvid { inline namespace meta {
 namespace invocables {
@@ -34,33 +35,6 @@ namespace invocables {
 // An owner type is specialized on a policy, which fixes these choices for
 // all of its instances at compile time.
 
-#pragma region Storage policy
-
-// `storage_policy` is where a policy permits its owner to store a target.
-//
-// `inline_or_heap` stores a target inline when it is eligible and efficient
-// (see `invocable_policy`), and on the heap otherwise.
-//
-// `inline_only` forbids the heap path, so that constructing an owner over an
-// ineligible target is a compile error. An erased target arriving through a
-// converting move must end up in the buffer (a heap arrival is un-boxed into
-// it), and the adoption throws `std::length_error` when the target does not
-// fit or cannot move inline at all. This is the one runtime failure, since an
-// erased arrival cannot be checked statically.
-//
-// `heap_only` forbids the inline path, so every target has a stable heap
-// address, and the owner carries no inline buffer at all, past the pointer
-// into the heap block it owns. An inline target arriving through a converting
-// move is boxed onto the heap. With no buffer for them to size, `inline_size`
-// and `inline_align` are ignored; leave them at their defaults rather than
-// spelling out a zero.
-enum class storage_policy : uint8_t {
-  inline_only = 1 << 0,
-  heap_only = 1 << 1,
-  inline_or_heap = inline_only | heap_only
-};
-
-#pragma endregion
 #pragma region On empty
 
 // `on_empty` is what invoking an empty owner does.
@@ -91,7 +65,7 @@ enum class on_empty : uint8_t { silent, raise, terminate };
 // Normally the owner's `invoke` slot points at a thunk that first finds the
 // target in the owner's storage and then calls it. Under `inlined` the target
 // is constructed in the owner's buffer, and under `dynamic` the buffer holds a
-// pointer to the target's heap block, one more dereference away.
+// pointer to the target's dynamic block, one more dereference away.
 //
 // Under `direct` there is no finding step. The `invoke` slot points at a
 // thunk whose body is the call itself, which the optimizer collapses into a
@@ -100,7 +74,7 @@ enum class on_empty : uint8_t { silent, raise, terminate };
 // members, and trivial default construction and destruction (see
 // `is_direct_eligible`), such as a captureless lambda or a stateless functor
 // like `std::plus<>`. Such a target occupies no storage under any policy,
-// `heap_only` included, and reports a size of 0.
+// `dynamic_only` included, and reports a size of 0.
 //
 // Unlike `storage_policy`, which is a policy choice, this is the outcome for
 // one target, and it is what the owner's thunks are keyed on.
@@ -113,10 +87,11 @@ enum class storage_mode : uint8_t { direct, inlined, dynamic };
 // route it takes into the destination's storage, or a refusal.
 //
 // `relocate` moves an inline arrival into the destination's buffer, and `box`
-// moves one onto the heap. `hand_over` passes a heap arrival's block to the
-// destination as is, and `unbox` moves one into the destination's buffer and
-// frees the block. `refuse` is the answer when the destination admits no home
-// the arrival can take. The rule that picks the route is `adoption_of`.
+// moves one into dynamic storage. `hand_over` passes a dynamic arrival's block
+// to the destination as is, and `unbox` moves one into the destination's
+// buffer and frees the block. `refuse` is the answer when the destination
+// admits no home the arrival can take. The rule that picks the route is
+// `adoption_of`.
 enum class adoption : uint8_t { relocate, box, hand_over, unbox, refuse };
 
 #pragma endregion
@@ -126,12 +101,12 @@ enum class adoption : uint8_t { relocate, box, hand_over, unbox, refuse };
 // parameter.
 //
 // The storage members default to a two-pointer inline buffer at
-// `std::max_align_t` alignment, falling back to the heap. An owner whose
-// typical targets are a little too big for the default buffer can be given
-// a larger `inline_size`.
+// `std::max_align_t` alignment, falling back to dynamic storage. An owner
+// whose typical targets are a little too big for the default buffer can be
+// given a larger `inline_size`.
 //
 // The `inline_size` must be a multiple of `inline_align` (except when
-// `heap_only`, which ignores `inline_size`) because a smaller value would
+// `dynamic_only`, which ignores `inline_size`) because a smaller value would
 // occupy the padded size anyway and waste the difference. Instead of
 // hardcoding a number that might only be valid on a particular platform, you
 // should pass the size through `padded_size` to get a conforming value.
@@ -139,8 +114,23 @@ enum class adoption : uint8_t { relocate, box, hand_over, unbox, refuse };
 // A target is stored inline when it fits `inline_size` and `inline_align` and
 // is nothrow-move-constructible (an owner move relocates an inline target, and
 // owner moves are unconditionally `noexcept`). The exception is when the
-// source is on the heap and the policy allows heap storage, in which case only
-// the pointer is moved.
+// source is in dynamic storage and the policy allows dynamic storage, in which
+// case only the pointer is moved.
+//
+// `storage` selects where an owner may keep a target; see `storage_policy`.
+// Under `inline_only`, constructing an owner over an ineligible target is a
+// compile error. An erased target arriving through a converting move must end
+// up in the buffer (a dynamic arrival is un-boxed into it), and the adoption
+// throws `std::length_error` when the target does not fit or cannot move
+// inline at all. This is the one runtime failure, since an erased arrival
+// cannot be checked statically.
+//
+// Under `dynamic_only`, every target has a stable address, and the owner
+// carries no inline buffer at all, past the pointer into the dynamic block it
+// owns. An inline target arriving through a converting move is boxed into
+// dynamic storage. With no buffer for them to size, `inline_size` and
+// `inline_align` are ignored; leave them at their defaults rather than
+// spelling out a zero.
 //
 // `empty` selects what invoking an empty owner (default-constructed,
 // moved-from, or reset) does; see `on_empty`. The behavior is baked into the
@@ -169,13 +159,13 @@ enum class adoption : uint8_t { relocate, box, hand_over, unbox, refuse };
 // policies, and views, simultaneously.
 //
 // A policy is usually spelled fluently, from one of three starting points:
-// `basic` (the default, `inline_or_heap`), `heap` (`heap_only`), and `fixed`
-// (`inline_only`), each with the default buffer. `with` replaces one member
-// by its value's type, and `with_storage_size` resizes the buffer, at its
-// current alignment or at one given alongside, rounding the size up to the
+// `basic` (the default, `inline_or_dynamic`), `dynamic` (`dynamic_only`), and
+// `fixed` (`inline_only`), each with the default buffer. `with` replaces one
+// member by its value's type, and `with_storage_size` resizes the buffer, at
+// its current alignment or at one given alongside, rounding the size up to the
 // alignment so no padding is wasted:
 //
-//   flexi_function<int(), invocable_policy::heap.with(on_empty::silent)>
+//   flexi_function<int(), invocable_policy::dynamic.with(on_empty::silent)>
 //   proxy<F, invocable_policy::basic.with(policy_enforcement::strict)>
 //   flexi_function<int(), invocable_policy::fixed.with_storage_size(48)>
 //   flexi_function<int(), invocable_policy::fixed.with_storage_size(16, 8)>
@@ -187,7 +177,7 @@ enum class adoption : uint8_t { relocate, box, hand_over, unbox, refuse };
 struct invocable_policy {
   size_t inline_size = 2 * sizeof(void*);
   size_t inline_align = alignof(std::max_align_t);
-  storage_policy storage = storage_policy::inline_or_heap;
+  storage_policy storage = storage_policy::inline_or_dynamic;
   on_empty empty = on_empty::raise;
   policy_enforcement enforcement = policy_enforcement::lenient;
 
@@ -196,7 +186,7 @@ struct invocable_policy {
 
   // The starting points, defined after the class.
   static const invocable_policy basic;
-  static const invocable_policy heap;
+  static const invocable_policy dynamic;
   static const invocable_policy fixed;
 
   // A copy with `empty` replaced.
@@ -235,25 +225,25 @@ struct invocable_policy {
     return p;
   }
 
-  // Whether the policy permits storing a target inline, or on the heap.
+  // Whether the policy permits storing a target inline, or in dynamic storage.
   //
   // The two questions every owner asks of its policy, in place of comparing
   // `storage` against the value that forbids each. `storage_policy`'s bit
-  // layout says the same thing: `inline_only` and `heap_only` are the two
-  // bits, and `inline_or_heap` is both.
+  // layout says the same thing: `inline_only` and `dynamic_only` are the two
+  // bits, and `inline_or_dynamic` is both.
   //
   // `constexpr` rather than `consteval` because `flexi_function`'s lifespan
   // thunk asks a type-erased destination's policy at runtime.
   [[nodiscard]] constexpr bool admits_inline() const noexcept {
-    return (storage != storage_policy::heap_only);
+    return (storage != storage_policy::dynamic_only);
   }
-  [[nodiscard]] constexpr bool admits_heap() const noexcept {
+  [[nodiscard]] constexpr bool admits_dynamic() const noexcept {
     return (storage != storage_policy::inline_only);
   }
 
   // The geometry of the buffer an owner actually keeps. This is the policy's
-  // inline buffer, or, under `heap_only`, just the pointer to the heap block,
-  // so that the whole owner is as small as a view.
+  // inline buffer, or, under `dynamic_only`, just the pointer to the dynamic
+  // block, so that the whole owner is as small as a view.
   [[nodiscard]] consteval size_t buffer_size() const noexcept {
     return admits_inline() ? inline_size : sizeof(void*);
   }
@@ -269,10 +259,10 @@ struct invocable_policy {
   //
   // The rules: the alignment is a power of two; the size is a multiple of it,
   // since the difference would be wasted as padding; and, because the buffer
-  // overlays the pointer to a heap block (see `storage_area`), a buffer that
-  // can be asked to hold one is at least a pointer's size and alignment. Only
-  // an `inline_only` buffer may be empty; a smaller one would silently grow to
-  // the pointer it overlays.
+  // overlays the pointer to a dynamic block (see `storage_area`), a buffer
+  // that can be asked to hold one is at least a pointer's size and alignment.
+  // Only an `inline_only` buffer may be empty; a smaller one would silently
+  // grow to the pointer it overlays.
   //
   // The multiple-of-alignment rule costs nothing: `storage_area` is a union,
   // whose size rounds up to its alignment regardless, so a smaller
@@ -286,7 +276,7 @@ struct invocable_policy {
     if (inline_size != padded_size(inline_size, inline_align))
       must_be_a_multiple_of_the_alignment();
     if (inline_size == 0) {
-      if (admits_heap()) must_hold_a_pointer();
+      if (admits_dynamic()) must_hold_a_pointer();
       return true;
     }
     if (inline_size < sizeof(void*) || inline_align < alignof(void*))
@@ -305,8 +295,8 @@ private:
 };
 
 inline constexpr invocable_policy invocable_policy::basic{};
-inline constexpr invocable_policy invocable_policy::heap{
-    .storage = storage_policy::heap_only};
+inline constexpr invocable_policy invocable_policy::dynamic{
+    .storage = storage_policy::dynamic_only};
 inline constexpr invocable_policy invocable_policy::fixed{
     .storage = storage_policy::inline_only};
 
@@ -362,7 +352,7 @@ consteval bool is_direct_eligible() noexcept {
 }
 
 // Where policy `p` keeps a `T`: nowhere when it is direct eligible, inline
-// when it can be, and on the heap otherwise.
+// when it can be, and in dynamic storage otherwise.
 //
 // An `inline_only` policy over a target that can be neither is rejected
 // separately, with its own diagnostic.
@@ -374,7 +364,7 @@ consteval storage_mode function_storage_mode_of(invocable_policy p) noexcept {
 }
 
 // Whether storing a `T` under policy `p` cannot throw, which is whenever it
-// does not go to the heap.
+// does not go to dynamic storage.
 template<typename T>
 consteval bool can_store_nothrow(invocable_policy p) noexcept {
   return (function_storage_mode_of<T>(p) != storage_mode::dynamic);
@@ -392,23 +382,23 @@ is_inline_fit_guaranteed(invocable_policy to, invocable_policy from) noexcept {
 // Whether adopting from policy `from` into policy `to` can throw.
 //
 // Could be an inline arrival that might not stay inline (a boxing
-// allocation, or nowhere at all to put it under `inline_only`), or a heap
+// allocation, or nowhere at all to put it under `inline_only`), or a dynamic
 // arrival that must un-box into an `inline_only` buffer it might not fit.
 consteval bool
 adopt_may_throw(invocable_policy to, invocable_policy from) noexcept {
   return (from.admits_inline() && !is_inline_fit_guaranteed(to, from)) ||
-         (from.admits_heap() && !to.admits_heap());
+         (from.admits_dynamic() && !to.admits_dynamic());
 }
 
 // `adoption_of` is the route a target of the given size and alignment, whose
 // move cannot throw when `is_nothrow_move`, takes into policy `to`, arriving
 // from storage mode `from`.
 //
-// The one statement of the adoption rule. A heap arrival is handed over
-// whenever `to` admits the heap, never un-boxed, since the allocation is
-// already paid for; it is un-boxed only into an `inline_only` buffer it fits.
-// An inline arrival stays inline when it fits and is boxed otherwise. When no
-// home is open, the arrival is refused. "Fits" is `fits_inline`.
+// The one statement of the adoption rule. A dynamic arrival is handed over
+// whenever `to` admits dynamic storage, never un-boxed, since the allocation
+// is already paid for; it is un-boxed only into an `inline_only` buffer it
+// fits. An inline arrival stays inline when it fits and is boxed otherwise.
+// When no home is open, the arrival is refused. "Fits" is `fits_inline`.
 //
 // A `direct` arrival is not routed here: it has no storage to move, and every
 // destination accepts it.
@@ -420,11 +410,11 @@ constexpr adoption adoption_of(invocable_policy to, storage_mode from,
   const auto does_fit =
       to.admits_inline() && fits_inline(to, size, align, is_nothrow_move);
   if (from == storage_mode::dynamic) {
-    if (to.admits_heap()) return adoption::hand_over;
+    if (to.admits_dynamic()) return adoption::hand_over;
     return does_fit ? adoption::unbox : adoption::refuse;
   }
   if (does_fit) return adoption::relocate;
-  return to.admits_heap() ? adoption::box : adoption::refuse;
+  return to.admits_dynamic() ? adoption::box : adoption::refuse;
 }
 
 } // namespace implementation

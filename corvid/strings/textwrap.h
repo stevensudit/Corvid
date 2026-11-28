@@ -224,7 +224,7 @@ inline constexpr auto dedented = [] {
 //   constexpr auto hello = textwrap::dedent<"    hello\n      world\n">();
 template<basic_fixed_string Text>
 [[nodiscard]] consteval auto dedent() noexcept {
-  return dedented<Text>.cview();
+  return dedented<Text>.c_view();
 }
 
 #pragma endregion

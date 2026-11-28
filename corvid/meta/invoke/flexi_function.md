@@ -2,12 +2,12 @@
 
 [flexi_function.h](flexi_function.h) implements a move-only, type-erased
 function wrapper whose storage behavior is a compile-time policy: inline,
-heap, or either, with a configurable buffer size, a chosen empty-call behavior,
-and full support for cv-, ref-, and `noexcept`-qualified signatures.
-Wrappers that differ only in policy transplant their stored callable
-between each other instead of nesting. `fixed_function<Sig, Size>` in
-[fixed_function.h](fixed_function.h) is the `inline_only` special case,
-sized to a total instance size.
+dynamic, or either, with a configurable buffer size, a chosen empty-call
+behavior, and full support for cv-, ref-, and `noexcept`-qualified
+signatures. Wrappers that differ only in policy transplant their stored
+callable between each other instead of nesting. `fixed_function<Sig,
+Size>` in [fixed_function.h](fixed_function.h) is the `inline_only`
+special case, sized to a total instance size.
 
 This document is the mechanism reference: what an instance looks like in
 memory, what the two thunk pointers do, how a call reaches the target, and
@@ -43,28 +43,28 @@ shared vocabulary lives in
 
 ## Naming map
 
-| Term                        | Meaning                                                                                                                                        |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| wrapper                     | A `flexi_function` instance.                                                                                                                   |
-| target, callable            | The thing the wrapper calls. "Target" is the stored object; "callable" is the same thing before it is stored.                                  |
-| policy                      | The `invocable_policy` NTTP: buffer size and alignment, `storage`, `empty`, and `enforcement`.                                                   |
-| sibling                     | A `flexi_function` with the same signature and a different policy. Every `flexi_function` is a friend of every other; adoption is between siblings. |
-| signature, `Sig`            | The `R(Args...)` type, possibly with `const`, `&`/`&&`, and `noexcept`.                                                                        |
-| thunk                       | A static function generated per stored type that does one erased job: invoke, or manage lifespan.                                              |
-| thunk pair, `dispatch_`     | The two thunk pointers every wrapper keeps ahead of its buffer: `invoke` and `lifespan`.                                                       |
-| storage, buffer, `storage_area_` | The union after the pair (`storage_area`): a buffer for an inline target, overlaid by the pointer to a heap one. Holds the target, a pointer to it, or nothing. |
-| mode, `storage_mode`     | Where one stored target lives, and so which thunks serve it: `inlined`, `dynamic`, or `direct`. Baked into the thunks at store time.           |
-| `inlined`                   | The target is constructed in the buffer.                                                                                                       |
-| `dynamic`                   | The target is in a heap block, and the buffer holds the pointer to it.                                                                         |
-| `direct`                    | Nothing is stored. The invoke thunk's body is the call itself. Only for a type with no data and trivial construction and destruction.          |
-| empty                       | No target. `lifespan` is null, and `invoke` is the policy's empty-call thunk.                                                                  |
-| adopt, transplant           | Moving the target out of a sibling into this wrapper, by asking the sibling's `lifespan` thunk to relocate it.                                 |
-| box, un-box, hand over      | The three ways a relocation can change or keep a target's home: onto the heap, out of the heap into a buffer, or passing the heap block as is. |
-| `refusal`                   | The `lifespan` return value for a relocation the destination cannot accept.                                                                    |
-| direct-eligible             | A type that can be `direct`: `invocables::implementation::is_direct_eligible<T>()`.                                                                           |
-| `constant_fn<Fn>`           | A direct-eligible callable whose target is the compile-time constant `Fn`: a function, a member pointer, or a captureless lambda.              |
-| `runtime_fn{p}`             | A callable holding a function or member pointer known only at runtime; a bare pointer target, made explicit. Nullable.                         |
-| `policy_enforcement`        | Whether a bare pointer is accepted as a target (`lenient`) or must be spelled as `constant_fn` or `runtime_fn` (`strict`). Border only.        |
+| Term                             | Meaning                                                                                                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| wrapper                          | A `flexi_function` instance.                                                                                                                                       |
+| target, callable                 | The thing the wrapper calls. "Target" is the stored object; "callable" is the same thing before it is stored.                                                      |
+| policy                           | The `invocable_policy` NTTP: buffer size and alignment, `storage`, `empty`, and `enforcement`.                                                                     |
+| sibling                          | A `flexi_function` with the same signature and a different policy. Every `flexi_function` is a friend of every other; adoption is between siblings.                |
+| signature, `Sig`                 | The `R(Args...)` type, possibly with `const`, `&`/`&&`, and `noexcept`.                                                                                            |
+| thunk                            | A static function generated per stored type that does one erased job: invoke, or manage lifespan.                                                                  |
+| thunk pair, `dispatch_`          | The two thunk pointers every wrapper keeps ahead of its buffer: `invoke` and `lifespan`.                                                                           |
+| storage, buffer, `storage_area_` | The union after the pair (`storage_area`): a buffer for an inline target, overlaid by the pointer to a dynamic one. Holds the target, a pointer to it, or nothing. |
+| mode, `storage_mode`             | Where one stored target lives, and so which thunks serve it: `inlined`, `dynamic`, or `direct`. Baked into the thunks at store time.                               |
+| `inlined`                        | The target is constructed in the buffer.                                                                                                                           |
+| `dynamic`                        | The target is in a dynamic block, and the buffer holds the pointer to it.                                                                                          |
+| `direct`                         | Nothing is stored. The invoke thunk's body is the call itself. Only for a type with no data and trivial construction and destruction.                              |
+| empty                            | No target. `lifespan` is null, and `invoke` is the policy's empty-call thunk.                                                                                      |
+| adopt, transplant                | Moving the target out of a sibling into this wrapper, by asking the sibling's `lifespan` thunk to relocate it.                                                     |
+| box, un-box, hand over           | The three ways a relocation can change or keep a target's home: into dynamic storage, out of dynamic storage into a buffer, or passing the dynamic block as is.    |
+| `refusal`                        | The `lifespan` return value for a relocation the destination cannot accept.                                                                                        |
+| direct-eligible                  | A type that can be `direct`: `invocables::implementation::is_direct_eligible<T>()`.                                                                                |
+| `constant_fn<Fn>`                | A direct-eligible callable whose target is the compile-time constant `Fn`: a function, a member pointer, or a captureless lambda.                                  |
+| `runtime_fn{p}`                  | A callable holding a function or member pointer known only at runtime; a bare pointer target, made explicit. Nullable.                                             |
+| `policy_enforcement`             | Whether a bare pointer is accepted as a target (`lenient`) or must be spelled as `constant_fn` or `runtime_fn` (`strict`). Border only.                            |
 
 ## The shape at a glance
 
@@ -76,10 +76,10 @@ class flexi_function;
 ```
 
 `flexi_function<int()>` is the `std::function`-shaped default: a
-two-pointer buffer with heap fallback. A policy is usually spelled
+two-pointer buffer with dynamic fallback. A policy is usually spelled
 fluently from one of the three starting points in
-[invocable_policy.h](invocable_policy.h), `basic`, `heap`, and `fixed`,
-as `invocable_policy::heap.with(on_empty::silent)` or
+[invocable_policy.h](invocable_policy.h), `basic`, `dynamic`, and `fixed`,
+as `invocable_policy::dynamic.with(on_empty::silent)` or
 `invocable_policy::fixed.with_storage_size(48)`, and
 `fixed_function<Sig, Size>` is the alias for the latter, with `Size` the
 instance size, rounded up to the storage alignment, less the thunk pair.
@@ -111,10 +111,10 @@ moves.
 
 An instance is the thunk pair followed by the buffer. On a 64-bit
 platform the pair is 16 bytes. The buffer's size and alignment come from
-the policy, except under `heap_only`, where it shrinks to one pointer.
+the policy, except under `dynamic_only`, where it shrinks to one pointer.
 
 Default policy (`inline_size = 16`, `inline_align = 16`,
-`inline_or_heap`), 32 bytes, aligned 16:
+`inline_or_dynamic`), 32 bytes, aligned 16:
 
 ```
 offset  0 +---------------------------------------------------+
@@ -124,13 +124,13 @@ offset  8 +---------------------------------------------------+
 offset 16 +---------------------------------------------------+
           | storage_area_ (16 bytes)                          |
           |   inlined:  the target itself, in buf             |
-          |   dynamic:  ptr, the heap block's address         |
+          |   dynamic:  ptr, the dynamic block's address      |
           |   direct or empty:  never read                    |
 offset 32 +---------------------------------------------------+
 ```
 
-`heap_only`, 24 bytes, aligned 8. The buffer is exactly one pointer, and
-`capacity()` reports 0:
+`dynamic_only`, 24 bytes, aligned 8. The buffer is exactly one pointer,
+and `capacity()` reports 0:
 
 ```
 offset  0 +----------+
@@ -156,7 +156,7 @@ offset 16 +--------------+
 offset 64 +--------------+
 ```
 
-Under `inline_or_heap` the buffer does double duty, holding either the
+Under `inline_or_dynamic` the buffer does double duty, holding either the
 target or the pointer to its block. That is why every policy with a
 buffer floors `inline_size` at a pointer and `inline_align` at a pointer's
 alignment (`invocable_policy::is_well_formed`, which both owners assert).
@@ -195,7 +195,7 @@ What the two accessors report:
 | dynamic | `sizeof(F)` | `inline_size`  |
 | direct  | 0           | `inline_size`  |
 
-`inline_size` is the policy's `inline_size`, or 0 under `heap_only`.
+`inline_size` is the policy's `inline_size`, or 0 under `dynamic_only`.
 
 ## The thunk pair
 
@@ -273,15 +273,15 @@ The erased call through `invoke` is always the third kind. That is the
 floor for a type-erased wrapper, and every call pays it. What follows it
 inside the thunk depends on the stored type, not on the mode:
 
-| Stored type                                              | Mode                               | The thunk body, after the erased call                                          |
-| -------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------ |
-| function pointer (`fn_t f = &foo;`)                      | `inlined`                          | load the pointer from the buffer, indirect call through it                     |
-| function pointer                                         | `dynamic` (only under `heap_only`) | load `F*` from the buffer, load the pointer from the block, indirect call      |
-| functor or capturing lambda                              | `inlined`                          | direct call to `F::operator()` with the buffer as `this`, inlined when visible |
-| functor or capturing lambda                              | `dynamic`                          | load `F*` from the buffer, then the same with the block as `this`              |
-| direct-eligible type (captureless lambda, `std::plus<>`) | `direct`                           | direct call to `F::operator()`, inlined when visible, and no load at all       |
-| `constant_fn<foo>`                                       | `direct`                           | direct call to `foo`, inlined when visible; the address is in the type         |
-| `runtime_fn{p}`                                          | `inlined` (`dynamic` under `heap_only`) | as a function pointer: load, indirect call                                |
+| Stored type                                              | Mode                                       | The thunk body, after the erased call                                          |
+| -------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
+| function pointer (`fn_t f = &foo;`)                      | `inlined`                                  | load the pointer from the buffer, indirect call through it                     |
+| function pointer                                         | `dynamic` (only under `dynamic_only`)      | load `F*` from the buffer, load the pointer from the block, indirect call      |
+| functor or capturing lambda                              | `inlined`                                  | direct call to `F::operator()` with the buffer as `this`, inlined when visible |
+| functor or capturing lambda                              | `dynamic`                                  | load `F*` from the buffer, then the same with the block as `this`              |
+| direct-eligible type (captureless lambda, `std::plus<>`) | `direct`                                   | direct call to `F::operator()`, inlined when visible, and no load at all       |
+| `constant_fn<foo>`                                       | `direct`                                   | direct call to `foo`, inlined when visible; the address is in the type         |
+| `runtime_fn{p}`                                          | `inlined` (`dynamic` under `dynamic_only`) | as a function pointer: load, indirect call                                     |
 
 The `static_cast<F*>(storage)` in the thunk is not an instruction. It is
 the compiler agreeing to treat those bytes as an `F`, and the call to
@@ -292,7 +292,7 @@ whose value is runtime data that nothing at compile time can replace. A
 functor and a `direct` target have the same call structure, one indirect
 call and then an inlineable direct one. What `direct` changes is storage:
 nothing is constructed, moved, or destroyed, nothing is allocated under
-`heap_only`, and the buffer is never read.
+`dynamic_only`, and the buffer is never read.
 
 Naming `foo` inside a captureless lambda, `[](int x) { return foo(x); }`,
 moves the address from data into the type, where the thunk can call it
@@ -341,7 +341,7 @@ flowchart TD
 `invocables::implementation::function_storage_mode_of<T>(p)` is the one routing decision:
 `direct` when `is_direct_eligible<T>()`, else `inlined` when
 `can_store_inline<T>(p)` (fits the buffer's size and alignment, is
-nothrow-move-constructible, and the policy is not `heap_only`), else
+nothrow-move-constructible, and the policy is not `dynamic_only`), else
 `dynamic`. `can_store_nothrow<T>(p)` is "not `dynamic`", and it is the
 `noexcept` specification of every storing constructor and assignment.
 
@@ -359,9 +359,9 @@ for every target the type could hold, so it can only be promised if
 nothing that can ever sit in the buffer throws on move. Converting moves
 across policies are `noexcept` only when `adopt_may_throw` says nothing
 can go wrong, but that does not loosen the gate: a throwing mover let in
-through a throwing path would still face the destination's next
-same-type move. So a throwing-move type goes to the heap, where a move is
-a pointer copy, and can never be adopted into an `inline_only` wrapper.
+through a throwing path would still face the destination's next same-type
+move. So a throwing-move type goes to dynamic storage, where a move is a
+pointer copy, and can never be adopted into an `inline_only` wrapper.
 
 ## The lifespan protocol
 
@@ -377,16 +377,16 @@ serves four requests, distinguished by which arguments are null:
 | set    | set    | set        | relocate into `dest->to`, writing `dest->dispatch` | stored size, or `refusal`                   |
 
 `destination_spec` describes the receiving wrapper: its `policy` (whose
-storage members decide inline, heap, or neither), the address of its thunk
-pair (`dispatch`, a passive output), its buffer (`to`, null for a probe),
-and `is_inline_fit_guaranteed`, the caller's compile-time knowledge that
-every inline target the source's policy admits fits this buffer. With it
-set, an inline source relocates without consulting `adoption_of`; every
-same-type move is that case.
+storage members decide inline, dynamic, or neither), the address of its
+thunk pair (`dispatch`, a passive output), its buffer (`to`, null for a
+probe), and `is_inline_fit_guaranteed`, the caller's compile-time
+knowledge that every inline target the source's policy admits fits this
+buffer. With it set, an inline source relocates without consulting
+`adoption_of`; every same-type move is that case.
 
 `refusal` is `size_t(-1)`, kept off 0 so that a size of 0 remains a
 legitimate answer. Only `inline_only` destinations can refuse, because
-every other policy has the heap to fall back on.
+every other policy has dynamic storage to fall back on.
 
 ```mermaid
 flowchart TD
@@ -418,35 +418,35 @@ the source's `empty_dispatch` afterwards, since each wrapper's empty-call
 behavior is baked into its type.
 
 Every stored type instantiates both the `inlined` and the `dynamic` pair,
-whatever the storing policy, because the inline thunk's `box` arm has to be
-able to hand a heap-admitting sibling a block it can keep, and an
+whatever the storing policy, because the inline thunk's `box` arm has to
+be able to hand a dynamic-admitting sibling a block it can keep, and an
 `inline_only` wrapper cannot know who will adopt its callable. So a
 `fixed_function` TU references `operator new` and `operator delete`, and
-carries a heap-mode pair per callable type that it never runs: measured at
-about 600 bytes of text per (signature, callable type) against the
+carries a dynamic-mode pair per callable type that it never runs: measured
+at about 600 bytes of text per (signature, callable type) against the
 single-mode `fixed_function` it replaced, with the call path unchanged. A
-fourth `storage_policy` value, `inline_only` without the heap-mode interop
-(an inline source that answers a `box` route with a refusal), was weighed
-and ruled out. The saving is cold code that never executes, and the price
-is a parameter on the thunk protocol plus a permanent asymmetry, where an
-`inline_only` source sometimes refuses a heap-admitting sibling it could
-have fed. Not worth reopening.
+fourth `storage_policy` value, `inline_only` without the dynamic-mode
+interop (an inline source that answers a `box` route with a refusal), was
+weighed and ruled out. The saving is cold code that never executes, and
+the price is a parameter on the thunk protocol plus a permanent asymmetry,
+where an `inline_only` source sometimes refuses a dynamic-admitting
+sibling it could have fed. Not worth reopening.
 
 ## Relocation between siblings
 
 The outcome by source mode and destination policy:
 
-| Source                          | `inline_only` dest                | `inline_or_heap` dest | `heap_only` dest |
-| ------------------------------- | --------------------------------- | --------------------- | ---------------- |
-| `inlined`, fits the dest buffer | stays inline                      | stays inline          | boxed            |
-| `inlined`, does not fit         | refused                           | boxed                 | boxed            |
-| `dynamic`                       | un-boxed if it fits, else refused | handed over           | handed over      |
-| `direct`                        | pair only                         | pair only             | pair only        |
+| Source                          | `inline_only` dest                | `inline_or_dynamic` dest | `dynamic_only` dest |
+| ------------------------------- | --------------------------------- | ------------------------ | ------------------- |
+| `inlined`, fits the dest buffer | stays inline                      | stays inline             | boxed               |
+| `inlined`, does not fit         | refused                           | boxed                    | boxed               |
+| `dynamic`                       | un-boxed if it fits, else refused | handed over              | handed over         |
+| `direct`                        | pair only                         | pair only                | pair only           |
 
 The rule is `invocables::implementation::adoption_of`, one statement shared with
 `proxy`, which answers with an `adoption` route (`relocate`, `box`,
 `hand_over`, `unbox`, or `refuse`). "Fits" is `fits_inline`: size,
-alignment, and a nothrow move. A `dynamic` source into a heap-admitting
+alignment, and a nothrow move. A `dynamic` source into a dynamic-admitting
 destination is always handed over, even when it would fit inline, because
 the allocation is already paid for and un-boxing would cost a move for
 nothing.
