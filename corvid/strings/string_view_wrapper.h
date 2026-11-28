@@ -38,10 +38,10 @@ namespace corvid { inline namespace stringviewwrapper {
 
 namespace details {
 
-// Whether `T` has a `null` member to ask.
+// Whether `T` has a `null` member to ask, returning `bool`.
 template<typename T>
 concept NullReporting = requires(const T& s) {
-  { s.null() } -> std::convertible_to<bool>;
+  { s.null() } -> std::same_as<bool>;
 };
 
 // Whether `T` holds a pointer to characters and returns it from `get`, as

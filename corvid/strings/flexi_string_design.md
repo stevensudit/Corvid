@@ -277,18 +277,18 @@ The rule for both families: **without a borrow wrapper, the string owns.** The e
 
 ### `readonly_string`
 
-| Form                                                                                                        | Result                               |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `"abc"_rs`                                                                                                  | Static                               |
-| `readonly_string ro{borrow_static(x)}` or `ro = borrow_static(x)`                                           | Static, on the caller's word         |
-| `readonly_string ro{borrow_unchecked(x)}` or `ro = borrow_unchecked(x)`                                     | Unchecked                            |
-| `readonly_string ro{x}` for any non-family type convertible to `std::string_view`, including `cstring_view` | Deep copy; Owned or Inline           |
-| `readonly_string ro{p}` for a character pointer                                                             | Deep copy; **explicit**              |
-| `readonly_string ro{fs}`                                                                                    | Deep copy, always                    |
-| `readonly_string ro{std::move(fs)}`                                                                         | Steals the buffer; `fs` is left null |
-| `readonly_string ro{other_ro}`                                                                              | Copy rules from section 6            |
-| `readonly_string ro{nullptr}` or default                                                                    | Null                                 |
-| Any of the above, during constant evaluation                                                                | Same as at runtime (see below)       |
+| Form                                                                                                        | Result                                       |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `"abc"_rs`                                                                                                  | Static                                       |
+| `readonly_string ro{borrow_static(x)}` or `ro = borrow_static(x)`                                           | Static, on the caller's word                 |
+| `readonly_string ro{borrow_unchecked(x)}` or `ro = borrow_unchecked(x)`                                     | Unchecked                                    |
+| `readonly_string ro{x}` for any non-family type convertible to `std::string_view`, including `cstring_view` | Deep copy; Owned or Inline                   |
+| `readonly_string ro{p}` for a character pointer                                                             | Deep copy; **explicit**                      |
+| `readonly_string ro{fs}`                                                                                    | Deep copy, always                            |
+| `readonly_string ro{std::move(fs)}`                                                                         | Move rules from section 6; `fs` is left null |
+| `readonly_string ro{other_ro}`                                                                              | Copy rules from section 6                    |
+| `readonly_string ro{nullptr}` or default                                                                    | Null                                         |
+| Any of the above, during constant evaluation                                                                | Same as at runtime (see below)               |
 
 The read-only family is deliberately stricter than `std::string`:
 

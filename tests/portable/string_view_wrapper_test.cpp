@@ -446,6 +446,21 @@ TEST_CASE("is_null_string recognizes every kind of null",
   static_assert(is_null_string(null_reporting_text{.is_null = true}));
   static_assert(!is_null_string(null_reporting_text{}));
 
+  // Only a `null` that returns `bool` is asked, and the answer is `noexcept`
+  // exactly when that member is.
+  struct counting_null {
+    int null_count = 1;
+    [[nodiscard]] constexpr int null() const noexcept { return null_count; }
+  };
+  struct throwing_null {
+    bool is_null = true;
+    [[nodiscard]] constexpr bool null() const { return is_null; }
+  };
+  static_assert(!is_null_string(counting_null{}));
+  static_assert(is_null_string(throwing_null{}));
+  static_assert(noexcept(is_null_string(opt_string_view{})));
+  static_assert(!noexcept(is_null_string(throwing_null{})));
+
   // A `std::optional`, whatever it holds.
   static_assert(is_null_string(std::optional<std::string_view>{}));
   static_assert(is_null_string(std::optional<std::string>{}));
