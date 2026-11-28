@@ -57,7 +57,7 @@ using readonly_string = basic_flexi_string<const char>;
 
 - **One template, two families.** A const-qualified `CharT` selects the read-only family, in the way `std::span<const T>` relates to `std::span<T>`. The template detects the const and strips it for `value_type`, the traits type and the view type.
 - **Siblings, not parent and child.** `basic_flexi_string<char>` and `basic_flexi_string<const char>` are unrelated types. There is no inheritance and no reference conversion between them. Unlike `span`, converting FS to RS is not free; section 7 gives the costs.
-- **Mutators are constrained.** Every member that edits characters or changes size in place has `requires` restricting it to the non-const family. So does `reserve`, because a `readonly_string` can never append to its buffer and has no use for spare capacity. The read-only family also gives only const access to its characters: `data()`, `operator[]`, `at`, `front`, `back` and the iterators all return pointers, references and iterators to const, whether or not the string object is const. The read-only family keeps construction, assignment, `swap`, `reset`, `clear`, buffer attach and detach, and all const members. `clear` is there because, on a `readonly_string`, it counts as an assignment and not as a resizing. It is equivalent to assigning an empty value (section 6).
+- **Mutators are constrained.** Every member that edits characters or changes size in place has `requires` restricting it to the non-const family. So does `reserve`, because a `readonly_string` can never append to its buffer and has no use for spare capacity. The read-only family also gives only const access to its characters: `data()`, `operator[]`, `at`, `front`, `back` and the iterators all return pointers, references and iterators to const, whether or not the string object is const. The read-only family keeps construction, assignment, `assign`, `swap`, `reset`, `clear`, buffer attach and detach, and all const members. `assign` stays, with the `std::string` overload set, because it replaces the value and edits nothing. Like the explicit constructors, it always stores an owned copy. `operator+=`, `append` and stream extraction are mutators, and are gone. `clear` is there because, on a `readonly_string`, it counts as an assignment and not as a resizing. It is equivalent to assigning an empty value (section 6). Someone who wants to append to a `readonly_string` builds a `flexi_string` instead, or concatenates (section 7).
 - **Concepts name the two families.** `FlexiString` is satisfied by `basic_flexi_string<char, Policy>` under any policy, and `ReadOnlyString` by `basic_flexi_string<const char, Policy>` under any policy. `FlexiStringOf<CharT>` and `ReadOnlyStringOf<CharT>` are the general forms for other character types, and both take the unqualified character type, so `ReadOnlyStringOf<char16_t>` matches `basic_flexi_string<const char16_t, Policy>`. All four look through cv-qualifiers and references, so they also work on a forwarding reference. They are a convenience inside the implementation, but their main purpose is to encourage templated code to take `const FlexiString auto&` where it would have taken `const flexi_string&`, so that it accepts every policy.
 - **Character types.** The unqualified character type must satisfy the existing `CharType` concept, which admits `char`, `wchar_t`, `char8_t`, `char16_t` and `char32_t`. A volatile-qualified `CharT` therefore does not compile.
 - **Traits** are `std::char_traits` of the unqualified character type. `string_view_wrapper` takes only `CharT`, and this design does the same.
@@ -172,7 +172,7 @@ Copies, moves and conversions between different specializations go through the s
 
 ### Copy
 
-- **`flexi_string` copy** is a deep copy. A short string copies into the inline buffer even if the source was in dynamic mode.
+- **`flexi_string` copy** is a deep copy. A short string copies into the inline buffer of a destination that is Null or Inline, even if the source was in dynamic mode.
 - **`readonly_string` copy:**
 
 | Source category | Result                                                   |
@@ -185,6 +185,10 @@ Copies, moves and conversions between different specializations go through the s
 
 Promotion on copy is the central safety rule. A function that receives a `const readonly_string&` and copies it into a map key cannot store a dangling key. An unchecked borrow is confined to the object it was created in and to moves of that object.
 
+Where an owned copy lands depends on the destination as well as on the value. The rules are under "Dynamic buffer mode" below, and the state tables at the end of this section give every case.
+
+**Self-assignment is a no-op**, for copy and for move. A self-copy does not promote an Unchecked string, because nothing is copied, and a self-move does not leave the string null.
+
 Places where a copy happens without looking like one (both promote, so they are safe but may allocate):
 
 - returning a non-local, such as a member or an lvalue-reference parameter, by value;
@@ -194,26 +198,65 @@ Returning a non-const local by name does not copy: it is elided or implicitly mo
 
 ### Dynamic buffer mode
 
-- **Becoming null gives up the buffer, ending dynamic mode.** `reset`, being moved from, and assignment of a null value all leave the default state. A value assigned afterwards may land in the inline buffer.
-- **Other than by becoming null or being moved onto, a string in dynamic mode returns to inline mode only through `shrink_to_fit`.** This rule of staying in dynamic mode applies to copies and to edits in place. A move replaces the destination completely (see Move above).
+- **A string uses its inline buffer for a new value only when it is Null or already Inline.** Every constructor starts from Null, so construction can always use it. Once a string holds its value anywhere else, in a dynamic buffer or in a borrowed one, no copy assignment and no edit in place takes it back to inline mode. This is the promise of address stability. A value held outside the object keeps its address when the string is moved, and a string that has that property does not lose it as a side effect of being assigned to.
+- **Three things end it.** Becoming null does: `reset`, being moved from, and the assignment of a null value all return the string to the default state, and a value assigned afterwards may land in the inline buffer. `shrink_to_fit` does, when the value fits the inline buffer. And being moved onto does, because a move replaces the destination completely (see Move above), so an inline source leaves the destination in inline mode.
+- **A caller who wants the inline buffer back has three ways to ask.** `ro.reset(); ro = other;` empties the destination first. `ro = std::move(other);` moves. `ro = readonly_string{other};` copies into a temporary, which starts from Null and so may be inline, and then moves the temporary in.
 - **A `flexi_string` in dynamic mode keeps its buffer.** `clear`, `erase`, `resize` and copy assignment of a non-null value that fits all reuse it, even when the value would also fit the inline buffer. A new dynamic buffer is automatically allocated only when the value does not fit the current one.
-- **A `readonly_string` in dynamic mode stays in dynamic mode, but never reuses its buffer**, because it cannot write to it (section 4). Copy assignment of a value that it must own (an Unchecked, Owned or Inline source in the copy table above) allocates a fresh dynamic buffer and frees the old one, even when the value would fit the inline buffer. A caller who wants inline mode back calls `reset` first. Copy assignment of a Static source shares the source's buffer, as the copy table says, and frees the old one.
-- **An empty value never costs a `readonly_string` an allocation.** When a `readonly_string` in dynamic mode is assigned an empty value that it must own, it frees its buffer and becomes a Static borrow of the shared const empty string, the one that `c_str()` returns for a null string. Allocating a dynamic buffer to hold a lone terminator would be wasteful, and the inline buffer is ruled out because its address does not survive a move. The shared string has neither problem. `clear()` on a `readonly_string` is this assignment under another name, in every mode. A string in dynamic mode becomes the Static empty string, and any other string, a null one included, becomes empty in its inline buffer. After the switch to Static, the string is no longer in dynamic mode, so a short value assigned later may land in the inline buffer.
+- **A `readonly_string` never reuses a buffer**, because it cannot write to one that it already owns (section 4). When a `readonly_string` that is Owned, Static or Unchecked is copy-assigned a value that it must own (an Unchecked, Owned or Inline source in the copy table above), it allocates a fresh dynamic buffer, even when the value would fit the inline buffer, and then releases whatever it held before. Copy assignment of a Static source shares the source's buffer, as the copy table says.
+- **An empty value never costs a `readonly_string` an allocation.** `clear()` always leaves a `readonly_string` as a Static borrow of the shared const empty string, the one that `c_str()` returns for a null string, whatever state it was in before. `clear()` is the assignment of an empty value under another name, so copying an empty, non-null value into a `readonly_string`, by construction or by assignment, gives the same result. The shared string costs nothing, and its address survives a move, so it keeps the stability promise as well as a dynamic buffer would. The result is neither Null nor Inline, so a value assigned after `clear()` goes to a dynamic buffer. `reset()` is the call that makes the inline buffer available again.
 - **`shrink_to_fit` does real work on both families.** When a string in dynamic mode holds a value that fits the inline buffer, `shrink_to_fit` copies the value there and frees the dynamic buffer, which returns the string to inline mode. When the value does not fit inline and the dynamic buffer is much larger than the value needs, it moves the value to a smaller dynamic buffer. It does not reallocate just to reach an exact fit, and how much slack it tolerates is up to the implementation. A `readonly_string` can do both, because each one writes only to the inline buffer or to a buffer that was just allocated (section 4). On an Inline, Static, Unchecked or Null string, `shrink_to_fit` does nothing.
 - **Growth doubles.** When a `flexi_string` outgrows its buffer, the new capacity is at least twice the old one, or the capacity the operation needs if that is larger. Other growth factors, and a minimum size for the first dynamic allocation, are possible policy settings (section 15).
-- The design exposes `is_inline_buffer`, `is_dynamic_buffer`, and the static constant `inline_buffer_capacity` (section 12).
+- The design exposes `is_inline_buffer`, `is_dynamic_buffer`, and the static constant `inline_buffer_capacity` (section 12). `is_dynamic_buffer` means Owned. Both queries are false for a string that is Null or borrowing. Dynamic is one kind of external storage, and the other kinds have no query of their own; they are inferred from their `data()` and the false returns of the available queries.
 - `reserve` exists only on `flexi_string` (section 3). It is eager, as in `std::string`: after `reserve(n)`, an edit in place that keeps the size within the capacity does not relocate the buffer. Replacing the value is another matter. `reset`, move assignment, `swap`, `detach`, `shrink_to_fit` and the assignment of null can all change the address, however much was reserved. `reserve(0)` is a no-op and leaves a null string null. Any other reserve converts the null to an empty with at least the required capacity. Note that even something like `reserve(6)`, which does not switch from inline to dynamic mode, converts null to empty.
   (An alternative was considered but ultimately rejected. It would have involved lazy allocation when non-zero `reserve` was called on a null string, by reusing `cap_`. This was incompatible with the eagerness requirement, however.)
+
+### Uninitialized resizing
+
+Both calls exist only on `flexi_string`.
+
+- **`resize_uninitialized(n)`** sets the size to `n` without writing the characters that this exposes. Characters below the smaller of the old and new sizes are kept, and the terminator is written at `n`. It grows, allocates and invalidates exactly as `resize(n)` does, and like any other mutator it leaves a null string non-null. The exposed characters hold whatever the buffer held, and the caller is expected to write them before reading them.
+- **The intended use is a string as a buffer.** `s.resize_uninitialized(s.capacity())` claims the whole capacity without initializing anything, `s.data()` goes to whatever fills it, and a second `resize_uninitialized(count)` trims to what was filled. The `no_zero` helpers do this to a `std::string` today through `resize_and_overwrite`, and have to break its precondition to do it.
+- **`resize_and_overwrite(n, op)`** is the standard's. The standard makes it a precondition that the characters the callback keeps, the range `[p, p + r)` for a returned length of `r`, hold no indeterminate values. Nothing can enforce that. Here it is advice and not a precondition, so a callback that keeps characters it did not write has not broken the string's contract, and gets a string that holds whatever the buffer held. The callback must not throw. The standard's does not allow it either, and there is no reason to be more lenient here.
+
+### Exception safety
+
+If a member function or operator throws, the string is unchanged. That is the guarantee `std::string` gives, and both families adopt it as the general rule. The implementation gets there by finishing every allocation before it changes the representation. Any exception to the rule is documented with the member that makes it.
+
+### State tables for copy assignment
+
+These tables are the specification for the transition tests in section 13. Rows are the destination before the assignment, columns are the source, and each cell is the destination afterwards.
+
+For `readonly_string`, with a non-empty source value:
+
+| Destination | Null source | Inline source | Owned source    | Static source | Unchecked source |
+| ----------- | ----------- | ------------- | --------------- | ------------- | ---------------- |
+| Null        | Null        | Inline        | Inline or Owned | Static        | Inline or Owned  |
+| Inline      | Null        | Inline        | Inline or Owned | Static        | Inline or Owned  |
+| Owned       | Null        | Owned         | Owned           | Static        | Owned            |
+| Static      | Null        | Owned         | Owned           | Static        | Owned            |
+| Unchecked   | Null        | Owned         | Owned           | Static        | Owned            |
+
+"Inline or Owned" depends on whether the value fits the inline buffer. A source that is empty and not null gives Static, the shared empty string, in every row.
+
+For `flexi_string`:
+
+| Destination | Null source | Value that fits the inline buffer                  | Larger value                                       |
+| ----------- | ----------- | -------------------------------------------------- | -------------------------------------------------- |
+| Null        | Null        | Inline                                             | Owned                                              |
+| Inline      | Null        | Inline                                             | Owned                                              |
+| Owned       | Null        | Owned; the buffer is reused when the value fits it | Owned; the buffer is reused when the value fits it |
+
+Self-assignment changes nothing in either family. Move assignment needs no table: the destination takes the source's category, whatever it held, and the source becomes Null.
 
 ### The three promotion calls
 
 Each call promises something about the string's **current value**. None of them says anything about values assigned later.
 
-| Call                  | Promise                                           | Effect                                                            |
-| --------------------- | ------------------------------------------------- | ----------------------------------------------------------------- |
-| `promote_unchecked()` | The value cannot dangle                           | Unchecked becomes Owned or Inline                                 |
-| `stabilize_address()` | Any move of the value keeps its address           | Inline becomes dynamic                                            |
-| `make_dynamic()`      | Both of the above, and the string owns its memory | Inline, Static and Unchecked all become Owned in a dynamic buffer |
+| Call                  | Promise                                           | Effect                                        |
+| --------------------- | ------------------------------------------------- | --------------------------------------------- |
+| `promote_unchecked()` | The value cannot dangle                           | Unchecked becomes Owned or Inline             |
+| `stabilize_address()` | Any move of the value keeps its address           | Inline becomes Owned                          |
+| `make_dynamic()`      | Both of the above, and the string owns its memory | Inline, Static and Unchecked all become Owned |
 
 - The first two are independent axes: lifetime and address. Calling both, `promote_unchecked` first, gives a value that cannot dangle and keeps its address across moves without copying Static data. There is deliberately no dedicated method for that combination, as the cost of calling one and the other in sequence is low.
 - **The promise starts after the call.** A promotion call may itself move the value to a new buffer, which invalidates any pointer taken before it. It is the address that `data()` returns afterwards that is stable.
@@ -247,7 +290,7 @@ The rule for both families: **without a borrow wrapper, the string owns.** The e
 The read-only family is deliberately stricter than `std::string`:
 
 - **Every deep-copying constructor is explicit**, including the one from a raw character pointer. `readonly_string ro = "abc";` does not compile; write `"abc"_rs`. Someone holding only a `char*` who wants anything other than a copy passes it to a borrow wrapper, which says what they want.
-- **Assignment from a view, a `std::string`, a character pointer or an FS lvalue does not compile.** Write `ro = readonly_string{sv};`. Assignment compiles from another `readonly_string`, from an FS rvalue, from a borrow wrapper, and from `nullptr`.
+- **Assignment from a view, a `std::string`, a character pointer or an FS lvalue does not compile.** Write `ro = readonly_string{sv};` or `ro.assign(sv);`. The first moves a temporary in, so a short value may land inline. The second follows the copy-assignment rules of section 6. Assignment compiles from another `readonly_string`, from an FS rvalue, from a borrow wrapper, and from `nullptr`.
 
 Notes:
 
@@ -268,7 +311,7 @@ Notes:
 - **A null source yields a null string.** `borrow_static` or `borrow_unchecked` of a null `cstring_view` or a null character pointer produces Null, not a Static or Unchecked string that holds a null pointer.
 - **Overloads for rvalue owning strings are deleted.** `borrow_unchecked(std::string{"x"})` would dangle at the end of the statement.
 - **`borrow_static` is a promise, not a proof.** It is correct only if the buffer is never modified and outlives every copy. Using it for strings held in an intern table is intended. Using it on a mutable FS is almost always wrong; this is where Unchecked borrowing makes more sense. But if the caller says "trust me", the library does, so it is important never to abuse this trust.
-- **`borrow_unchecked` asks for everything a `std::string_view` does, and one thing more.** The buffer must stay alive and in place, as for a view. The character at the borrowed size must also stay a terminator. A `std::string` that is appended to within its capacity keeps its address but overwrites that terminator, and `c_str()` on the borrower then runs on into the appended text, where a `std::string_view` of the same range would still be fine. The other characters may change, which a Static borrow does not allow. A copy (or `promote_unchecked` or `make_dynamic`) repairs the borrow with a deep copy, but only while the borrow is still valid. Nothing repairs one that has already dangled.
+- **`borrow_unchecked` asks for everything a `cstring_view` does.** The buffer must stay alive and in place, as for any view. The character at the borrowed size must also stay a terminator, which is more than `std::string_view` requires. A `std::string` that is appended to within its capacity keeps its address but overwrites that terminator, and `c_str()` on the borrower then runs on into the appended text, where a `std::string_view` of the same range would still be fine. The other characters may change, which a Static borrow does not allow. A copy (or `promote_unchecked` or `make_dynamic`) repairs the borrow with a deep copy, but only while the borrow is still valid. Nothing repairs one that has already dangled.
 
 ### Literal operators
 
@@ -288,6 +331,23 @@ FS offers a rough superset of `std::string`, so that it passes the shared tests 
 
 **Construction of an FS from an RS always deep-copies**, lvalue or rvalue, whatever the category. A `readonly_string`'s buffer may be const memory (section 11), and const never silently becomes mutable. Only the other direction steals: an FS moved into an RS.
 
+**Concatenation yields a `flexi_string`.** `operator+` accepts any mix of the two families, along with the other operand types that `std::string`'s accepts, and returns a `flexi_string`, as in `auto x = ro + fs;`. This is how a `readonly_string` takes part in building a longer string, since nothing can be appended to it. The result is null only when both operands are null.
+
+The specialization of the result follows from the operands, by these rules:
+
+| Family operands                                         | Result type                                                                                                |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| One `flexi_string`, with or without a `readonly_string` | The `flexi_string`'s type                                                                                  |
+| Two `flexi_string`s                                     | The type of the left-hand one                                                                              |
+| One `readonly_string` and no `flexi_string`             | The `flexi_string` counterpart of its type: the same specialization with the const taken off the character |
+| Two `readonly_string`s                                  | The `flexi_string` counterpart of the left-hand one                                                        |
+
+- An operand from outside the family (a view, a character pointer, a character) never affects the type.
+- **An rvalue `flexi_string` operand donates its buffer when it can**, as in `std::string`. When the donor is not of the result type, that takes a move between specializations, which steals the buffer only under the conditions in section 12.
+- **An rvalue `readonly_string` never donates.** Its buffer may be const memory, so its characters are always copied.
+- The result type depends on grouping when policies are mixed. `(ro1 + ro2) + fs` has the type that `ro1` gives, because the left-hand operand of the second `+` is already a `flexi_string`, while `ro1 + (ro2 + fs)` has the type of `fs`.
+- Under an inline-only policy, the result is inline-only too, and a concatenation that does not fit follows that policy's overflow behavior.
+
 ### Null sources
 
 Every constructor and assignment from a non-family type calls `is_null_string` on the original object before converting it, and produces a null string when it returns true (section 9).
@@ -301,6 +361,7 @@ Every constructor and assignment from a non-family type calls `is_null_string` o
 
 - **Searching and comparison delegate to `std::basic_string_view`.** Replicate the `std::string` overload set exactly, including the templated overloads for types convertible to `string_view` and their constraints, so overload resolution matches `std::string`.
 - **Comparison operators** follow the `string_view_wrapper` pattern: `operator==` and `operator<=>` are hidden friend templates whose right-hand side is any type convertible to the view, and each compares the two views. Mixed comparisons among FS, RS, `std::string`, views and literals then resolve without ambiguity, and so do comparisons between two family types.
+- **A null right-hand side is not converted.** The operators pass the right-hand side through `is_null_string` first, and compare against an empty view when it reports null. A null `const char*` is therefore safe to compare with, and it equals a null or an empty string. Comparison with `nullptr` itself does not compile. `s == nullptr` would have to be true for an empty string that is not null, which blurs the very distinction that the null state exists to keep. `null()` asks that question. `string_view_wrapper` gets the same change.
 - **`operator==` checks identity first.** If the pointers and sizes match, the strings are equal without comparing characters. Borrowed buffers make this relatively common for `readonly_string`.
 - **`view()`** returns `std::basic_string_view`. **`c_view()`** returns `cstring_view`. `fixed_string::cview()` is to be renamed `c_view()` to match, echoing `c_str()`.
 - The conversion to `std::basic_string_view` is implicit. The conversion to `cstring_view` is explicit.
@@ -316,9 +377,10 @@ These follow `string_view_wrapper` and `cstring_view`: null is a distinct state 
 
 - **Default construction yields null**, for both families.
 - **Constructible from `nullptr` and from a null character pointer.** Both yield null, as in `opt_string_view`.
-- **Null arises only from** default construction, construction or assignment from a null source, being moved from, and `reset()`. Every other mutator leaves the string non-null. For example, `clear()` on a null string yields an empty, non-null string (which retains the dynamic buffer, if any, hence preserving capacity).
+- **Null arises only from** default construction, construction or assignment from a null source, being moved from, and `reset()`. Every other mutator leaves the string non-null, including one that changes nothing, such as `erase(0, 0)` or appending an empty string. The one exception is adding a null source to a null string: `append`, `insert` and `operator+=` with a null argument leave a null string null. For example, `clear()` on a null string yields an empty, non-null string. (Similarly, if it was not null but Owned a dynamic buffer, it would retain this and preserve the capacity.)
 - **Accessors on a null string:** `null()` is true, `empty()` is true, `size()` is 0.
-- **The optional-style interface of `string_view_wrapper` is provided**, on both families and under every policy, with null as the absent state: `has_value`, `explicit operator bool`, `value`, `value_or`, `operator*`, `operator->` and `as_optional`. We also allow explicit construction from `std::optional<std::string>`.
+- **Most of the optional-style interface of `string_view_wrapper` is provided**, on both families and under every policy, with null as the absent state: `has_value`, `explicit operator bool`, `value`, `value_or`, `operator*` and `operator->`. As in the wrapper, `value`, `operator*` and `operator->` give access to the string itself, and `value` throws `std::bad_optional_access` on a null string. `as_optional` is left out. Its right return type is `std::optional<S&>`, which needs C++26, and an optional holding a copy would hide a deep copy of an owning string. `c_view()` does the same job, and keeps both the nullness and the termination. We also allow explicit construction from `std::optional<std::string>`.
+- **Substrings.** `substr` of a null string is null, on an lvalue or an rvalue, and `subview` of a null string is a view with a null `data()`. A substring that is empty for any other reason, such as `substr(size())`, is empty and not null. On a `readonly_string`, `substr` returns a `readonly_string`. For a null source that is a null string, which owns nothing. Otherwise it holds its own copy of the characters, stored by the usual rules for a new value, and it never shares the source's buffer. Both families promise termination, so only a suffix could ever share the source's buffer, and that case is not worth a special path. A caller who wants it borrows the suffix explicitly, through a wrapper.
 - **`data()` returns `nullptr` exactly when `null()` is true**, in every policy. For an empty string it returns a pointer to the terminator.
 - **`c_str()` never returns `nullptr`.** For a null string it returns a pointer to a const static empty string, as `cstring_view::c_str` does. This keeps `printf("%s", s.c_str())` safe on a default-constructed string.
 - **A null string has no characters, not even a terminator.** `s[0]` on a null string is a precondition violation. The behavior is undefined, and in practice it is a null dereference. `std::string` permits reading and writing `CharT()` at `s[s.size()]`; here that holds for every non-null string but not for null.
@@ -339,7 +401,7 @@ A templated free function that decides whether an object counts as a null string
 - a `std::basic_string_view` whose `data()` is null (consistent with how `string_view_wrapper` already reads views);
 - a `std::unique_ptr<char[]>` or `std::shared_ptr<char[]>` or other smart pointer or pointer-like type that returns a null pointer to the character.
 
-`string_view_wrapper` should be updated to use this to detect a `null()` member on its source during conversion.
+`string_view_wrapper` should be updated to use this to detect a `null()` member on its source during conversion, and on the right-hand side of its comparisons (section 8).
 
 ## 10. Interop with `std::string`
 
@@ -362,7 +424,8 @@ struct string_buffer {
 ```
 
 - **A plain move-only aggregate**, constructible from raw parts.
-- **Invariant for a non-null buffer: `string_size < buffer_size`**, so there is always room for a terminator. A null `data` goes with both sizes being 0, and represents a null string.
+- **Requirements on a non-null buffer.** `buffer_size` is the full size of the allocation. Nothing can check that, and overstating it is undefined behavior. `string_size < buffer_size`, so that there is always room for a terminator, and this is checked.
+- **A null `data` is a null string, whatever the sizes say.** They are never read. A `string_buffer` that has been moved from is therefore a valid null buffer, and attaching it makes the string null.
 - **Allocation contract.** The string allocates with `new value_type[buffer_size]`, so the default deleter is exactly paired. In v1, the string accepts only the default deleter.
 - **`string_buffer<char>` converts implicitly to `string_buffer<const char>`**, and not the reverse, mirroring `unique_ptr<char[]>` and `unique_ptr<const char[]>`.
 
@@ -380,7 +443,7 @@ struct string_buffer {
 
 | Operation                                     | Behavior                                                                                                                                                                          |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `attach(string_buffer&&)`                     | Frees the current buffer and takes ownership. A null buffer makes the string null. Returns `bool`: whether the buffer was adopted in place                                        |
+| `attach(string_buffer&&)`                     | Frees the current buffer and takes ownership. A null buffer makes the string null. Returns `bool`: `true` when nothing had to be copied, which includes a null buffer             |
 | `detach()`                                    | Returns the buffer, terminated, and leaves the string null. Does not throw when Owned; allocates and copies when Inline, Static or Unchecked. A null string returns a null buffer |
 | `reset()`                                     | Frees the buffer and returns to null                                                                                                                                              |
 | `explicit` constructor from `string_buffer&&` | Same as `attach`                                                                                                                                                                  |
@@ -388,7 +451,7 @@ struct string_buffer {
 ### Rules
 
 - **Termination.** A mutable buffer does not need to be terminated when handed in; `attach` writes the terminator at `string_size`. A const buffer cannot be written, so it must already be terminated there. The write comes last, after validation and after any allocation, so a call that throws leaves the caller's buffer unmodified as well as unadopted.
-- **A bad buffer throws, in every build.** A null pointer with non-zero sizes, `string_size >= buffer_size`, or a const buffer that is not terminated, throws `std::invalid_argument`. The guarantee is strong: the caller still owns the buffer. A wrong `buffer_size` cannot be detected, at least not reliably in a cross-platform way.
+- **A bad buffer throws, in every build.** A non-null buffer with `string_size >= buffer_size`, or a const buffer that is not terminated, throws `std::invalid_argument`. The guarantee is strong: the caller still owns the buffer. A wrong `buffer_size` cannot be detected, at least not reliably in a cross-platform way.
 - **A valid buffer is never refused.** It is adopted in place, or, when it is too small to represent, its contents are copied (below).
 - **`attach` preserves the address of a buffer that it adopts in place.** Afterwards `data()` equals the buffer's pointer and the string is in dynamic mode, even if the contents would fit inline.
 - **Too-small buffers are copied.** An allocation of 1 or 2 elements cannot be represented as Owned in the v1 encoding. Its contents (at most one character) are copied and the buffer is freed. The copy goes into the inline buffer, or for a dynamic-only policy into a fresh buffer of the normal minimum capacity. `attach` returns `false` in this case.
@@ -461,17 +524,31 @@ Flexi-specific tests:
   - a `flexi_string` cannot attach a `string_buffer<const char>`;
   - a `constexpr readonly_string` that borrows a local, non-static character array through `borrow_static` is rejected (a pointer to automatic storage is not a constant under C++23; the C++26 draft allows one within the same function, so this test holds only until compilers implement that rule, and it is not yet verified on all compilers).
 - **Move guarantee:** `data()` and `capacity()` are unchanged across move construction, move assignment and `swap` for non-inline strings; a short dynamic-buffer string moved into another string does not land in the inline buffer; the moved-from string is null; a `std::vector` of non-inline strings keeps every `data()` pointer across reallocation.
-- **Dynamic buffer mode:** on a `flexi_string`, `clear`, `erase`, `resize` and short copy assignment keep the buffer; on a `readonly_string`, short copy assignment of an owned value allocates a fresh dynamic buffer of the smallest size the layout allows for the value and does not land inline; on a `readonly_string` in dynamic mode, `clear` and the assignment of an empty value both free the buffer and leave a Static borrow of the shared empty string, with no allocation; on both families, `shrink_to_fit` moves a short value from a dynamic buffer to the inline buffer, and replaces a badly oversized dynamic buffer with a smaller one; being moved onto from an inline source returns to inline mode; assigning null or calling `reset` frees the buffer (and also re-enables inline mode).
+- **Dynamic buffer mode:** on a `flexi_string`, `clear`, `erase`, `resize` and short copy assignment keep the buffer; on a `readonly_string` that is Owned, Static or Unchecked, short copy assignment of an owned value allocates a fresh dynamic buffer of the smallest size the layout allows for the value and does not land inline; on a `readonly_string` in any state, `clear` and the copy of an empty value leave a Static borrow of the shared empty string, with no allocation; a short value assigned after `clear` does not land inline, and one assigned after `reset` does; on both families, `shrink_to_fit` moves a short value from a dynamic buffer to the inline buffer, and replaces a badly oversized dynamic buffer with a smaller one; being moved onto from an inline source returns to inline mode; assigning null or calling `reset` frees the buffer.
+- **State transitions:** every cell of the state tables in section 6, plus move assignment and `swap` for every pairing of categories; self-copy, self-move and self-swap change nothing.
+- **Aliasing:** self-append; assignment of a view of part of the destination; overlapping `insert` and `replace`; copy assignment from a string that borrows the destination's buffer; the `assert` on a borrow that an assignment, a move assignment or a `swap` would invalidate.
+- **Borrowing:** a copy of a valid Unchecked borrow, taken before and after its source's characters change, owns the characters as they were at the time of the copy.
+- **Uninitialized resizing:** `resize_uninitialized` keeps the prefix and writes the terminator, on growth and on shrinking; claiming the whole capacity, filling part of it and trimming gives the filled characters.
+- **Concatenation:** the result type for each row of the table in section 7, with the operands in both orders; an rvalue `flexi_string` donates its buffer, and an rvalue `readonly_string` does not; the result is null only when both operands are null.
+- **Exception safety:** an allocation failure injected during growth, copy assignment, promotion, `detach` and the copying `attach` leaves the string, and for `attach` the buffer, unchanged.
+- **Size boundaries:** sizes 0, 1, 2, one below the inline capacity, the inline capacity and one above it; a size whose buffer arithmetic would overflow throws `std::length_error`.
+- **Termination:** `data()[size()] == value_type()` after every operation that leaves a string non-null.
+- **Embedded zeros:** construction, comparison, hashing, the literal operators, buffer exchange and substrings.
+- **Type properties:** `noexcept` on same-type moves; trivial copyability where a policy intends it; iterator concepts; const-only character access on `readonly_string`; the rejected conversions.
+- **Containers:** `std::map` with `std::less<>` and an unordered map with a transparent hash, both looked up by `std::string_view`; vector growth; sorting.
+- **Character types:** the suites run for `char`, `char16_t` and `char32_t` from the start.
 - **Capacity:** growth by appending at least doubles the capacity; `flexi_string s{reserve_capacity(n)}` matches default construction followed by `reserve(n)`, including the null result for 0.
 - **Comparison:** `==` and `<=>` for every pairing of FS, RS, `std::string`, `std::string_view`, `cstring_view` and a literal, in both orders.
 - **Promotion calls:** each row of the table in section 6, including the no-ops on null and on `flexi_string`; each call returns an lvalue reference when called on an lvalue and an rvalue reference when called on an rvalue.
 - **Concepts:** each of the four against both families under more than one policy, against other character types, against cv-qualified and reference forms, and against strings outside the family such as `std::string`.
 - **Category matrix:** every row of the tables in sections 6 and 7, checking the resulting category and whether an allocation happened. In particular: copying an Unchecked string promotes it, moving it does not, copying a Static string shares, and an FS built from an RS always copies.
-- **Null conservation:** `is_null_string` on every type in its list; construction and assignment from every null source the strings accept; `same()` versus `==`; equal hashes for null and empty; `data()` is null exactly when `null()` is true; `c_str()` is never null.
-- **Buffer exchange:** address preserved by `attach`; round trips; too-small buffers copied; exchange between specializations with different inline buffer sizes; each bad-buffer case throws and leaves the buffer with the caller; a const buffer without a terminator is rejected.
-- **Constant evaluation:** `constexpr` variables in the Static and Null states, at namespace scope and as locals; a `constexpr` function that builds, copies and returns strings gives the same values at compile time and at runtime; an owning constructor never produces Static.
+- **Null conservation:** `is_null_string` on every type in its list; construction and assignment from every null source the strings accept; `same()` versus `==`; equal hashes for null and empty; `data()` is null exactly when `null()` is true; `c_str()` is never null; a null `const char*` compares equal to a null string and to an empty one; `substr` and `subview` of a null string are null; appending a null source to a null string leaves it null, and appending an empty one does not.
+- **Buffer exchange:** address preserved by `attach`; round trips; too-small buffers copied; exchange between specializations with different inline buffer sizes; each bad-buffer case throws and leaves the buffer with the caller; a const buffer without a terminator is rejected; a null buffer, a moved-from one included, attaches as null and returns `true`.
+- **Constant evaluation:** `constexpr` variables in the Static and Null states, at namespace scope and as locals; a `constexpr` function that builds, copies and returns strings gives the same values at compile time and at runtime; an owning constructor never produces Static; one `constexpr` function takes a string through the inline, dynamic, borrowed and null states in turn.
 - **Invariants:** an FS is never Static or Unchecked.
-- Run under AddressSanitizer and ThreadSanitizer.
+- **Allocation counting is part of the test infrastructure.** The tests count calls to the allocator, so that a result reached with an allocation the design rules out is a failure. No allocation is allowed for: `_rs`; copying a Static string; moving an Owned one; attaching a buffer in place; detaching an Owned string; appending within capacity; a promotion call whose promise already holds; `clear` on a `readonly_string`.
+- **Randomized differential testing** against `std::string`, limited to the behavior the two share.
+- Run under AddressSanitizer, UndefinedBehaviorSanitizer and MemorySanitizer. MemorySanitizer matters more here than usual, because leaving buffers uninitialized is a goal. ThreadSanitizer comes last, since the class has no shared state of its own.
 - Tests that depend on a policy v1 does not implement, such as exchange between specializations, arrive with that policy.
 
 ## 14. Documented deviations from `std::string`
@@ -483,12 +560,13 @@ Flexi-specific tests:
 - The conversion to `std::string_view` yields a view with a null `data()` for a null string.
 - Construction from `nullptr` or a null character pointer is allowed and yields null.
 - The moved-from state is specified (null), where `std::string` promises only "valid but unspecified", and non-inline moves are guaranteed to transfer the buffer. The inline-only policy is the exception to both (section 12).
-- A non-null dynamic-buffer string stays in dynamic mode until `shrink_to_fit` or until it is moved onto. A `readonly_string` also leaves dynamic mode when it takes a Static value (section 6).
+- A string that holds its value outside its inline buffer does not return to inline mode until `shrink_to_fit`, until it becomes null, or until it is moved onto (section 6).
 - A `constexpr` variable can be Static or Null. One that holds an inline value is not supported, and as a non-static local in the v1 layout it does not compile under C++23 rules.
 - Bytes after the terminator are unspecified and may hold stale characters.
 - `readonly_string` is stricter than `std::string` about implicit construction and assignment (section 7).
 - **Module lifetime.** A Static string points into the data of the module that created it. If that module is unloaded while the string survives, the pointer dangles. `make_dynamic` is the remedy.
-- We offer `resize_uninitialized` (proposed in P1072R0 but rejected) in addition to the official `resize_and_overwrite`. And even the latter quietly drops the unenforceable requirement that the callback initialize every character it keeps.
+- We offer `resize_uninitialized` (proposed in P1072R0 but rejected) in addition to the official `resize_and_overwrite` (section 6). The standard requires, as a precondition, that the characters the callback keeps hold no indeterminate values. Nothing can enforce that, so here it is advice and not a precondition.
+- There is no `as_optional`, and no comparison with `nullptr` (sections 8 and 9).
 
 ## 15. Deferred: wanted, but not in v1
 
@@ -547,7 +625,7 @@ union {
 
 - Dynamic-only, inline-only and enlarged inline buffer as specified in section 12, plus conversion between specializations.
 - **Growth tuning:** a growth factor other than 2 (4, for example), and a minimum size for the first dynamic allocation, such as twice the inline buffer, which skips the first few doublings.
-- **A key type that never borrows unchecked:** a policy option that forbids the Unchecked category, so the string is only ever Static, Owned, Inline or Null and converts unchecked sources on the way in.
+- **A key type that never borrows unchecked:** a policy option that forbids the Unchecked category, so the string is only ever Static, Owned, Inline or Null and converts unchecked sources on the way in. It needs no change of representation, and it is first in line after v1, ahead of any change of layout.
 - An alias name for the inline-only string. `fixed_string` would match `fixed_function` but is taken by the existing template-parameter class, which also matches wider usage; it will not be renamed.
 
 ### Smaller items
@@ -598,14 +676,15 @@ Whether `flexi_function` can be usable in constant evaluation. Uninitialized buf
 
 ## 17. Existing Corvid code this builds on
 
-| File                                    | Relevance                                                                                                                                                                               |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `corvid/strings/string_view_wrapper.h`  | Null and empty semantics, `null()`, `same()`, the optional-style interface and the comparison pattern; future home of `is_null_string`, which it will use to detect `null()` on sources |
-| `corvid/strings/opt_string_view.h`      | Nullable view; conversion target; model for null formatting; offers `substr`, so it is to offer `subview` as well                                                                       |
-| `corvid/strings/cstring_view.h`         | Terminated view with the `_csv` literal; the payload of the borrow wrappers; its `c_str()` is the model for null handling                                                               |
-| `corvid/meta/fixed_string.h`            | `cview()` to be renamed `c_view()`; no dependency in the other direction                                                                                                                |
-| `corvid/meta/invoke/flexi_function.h`   | Model for the policy parameter, policy-dependent storage and conversion between specializations                                                                                         |
-| `corvid/meta/invoke/invocable_policy.h` | Current home of the `storage_policy` enum, which moves to `corvid/meta/storage_policy.h` with "heap" renamed to "dynamic"                                                               |
+| File                                    | Relevance                                                                                                                                                                                                             |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `corvid/strings/string_view_wrapper.h`  | Null and empty semantics, `null()`, `same()`, the optional-style interface and the comparison pattern; future home of `is_null_string`, which it will use to detect `null()` on sources                               |
+| `corvid/strings/opt_string_view.h`      | Nullable view; conversion target; model for null formatting; offers `substr`, so it is to offer `subview` as well                                                                                                     |
+| `corvid/strings/cstring_view.h`         | Terminated view with the `_csv` literal; the payload of the borrow wrappers; its `c_str()` is the model for null handling                                                                                             |
+| `corvid/meta/fixed_string.h`            | `cview()` to be renamed `c_view()`; no dependency in the other direction                                                                                                                                              |
+| `corvid/meta/invoke/flexi_function.h`   | Model for the policy parameter, policy-dependent storage and conversion between specializations                                                                                                                       |
+| `corvid/meta/invoke/invocable_policy.h` | Current home of the `storage_policy` enum, which moves to `corvid/meta/storage_policy.h` with "heap" renamed to "dynamic"                                                                                             |
+| `corvid/strings/no_zero.h`              | Buffer-style resizing of a `std::string` through `resize_and_overwrite`, which leaves the contents indeterminate and so breaks that function's precondition; `resize_uninitialized` does the same within its contract |
 
 ## Appendix A. Survey of string layouts
 
@@ -627,6 +706,7 @@ This appendix records how the well-known string classes lay out their objects, a
 | v1 (section 5)                             | 32                                          | 15 / 7 / 3                                          | The pointer equals the address of its own buffer   | None; two sentinel values                      | 2x                            |
 | v1 with the size bytes reused (section 15) | 32                                          | 22 / 10 / 4                                         | The pointer equals the address of its own buffer   | None; two sentinel values                      | 2x                            |
 | v2 (section 15)                            | 32                                          | 31 / 15 / 7                                         | The tag in the last byte                           | None                                           | 2x                            |
+| Microsoft-style variant (for contrast)     | 32                                          | 15 / 7 / 3                                          | The capacity holds a sentinel                      | None; three sentinel values                    | 2x                            |
 | 24-byte tagged (under consideration)       | 24                                          | 23 / 11 / 5                                         | The top two bits of the last byte are clear        | 2; their position depends on endianness        | 2x                            |
 
 ### Standard libraries
@@ -762,6 +842,22 @@ union {
 - It is still not trivially relocatable.
 
 **v2** gives the tag a byte of its own at the end of a 32-byte object (section 15). It takes no bits from the capacity and makes no endianness assumption.
+
+**A Microsoft-style variant** is listed for contrast. It is not a candidate. It keeps the union of pointer and buffer from the Microsoft layout and uses the capacity word as the discriminator:
+
+```cpp
+union {
+  CharT*     ptr_;
+  value_type buf_[inline_cap + 1];
+};
+size_t size_;
+size_t cap_;  // 0: Static or Null; 1: Unchecked; SIZE_MAX: inline; else Owned
+```
+
+- `size()` is a plain load. `data()` is a compare and a select.
+- Nothing points into the object, no bits are taken, and nothing depends on endianness.
+- The discriminator sits outside the union, so no code has to read through an arm that may not be in use. That makes it the one layout here without a self-pointer that could use its inline form during constant evaluation under C++23.
+- It still fits only 15 characters in 32 bytes, which is the cost that the tagged layouts exist to remove.
 
 **The 24-byte tagged layout** is `fbstring`'s, with its two category bits put to a different use. It is under consideration, not agreed.
 
