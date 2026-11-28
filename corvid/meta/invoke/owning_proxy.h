@@ -40,22 +40,22 @@ namespace prox {
 //
 // Move-only. Storage follows `Policy` (see `invocable_policy`). By default,
 // eligible targets are stored inline, and anything else lives in a
-// unique-owned heap allocation. The owning dispatch table carries destroy
+// unique-owned dynamic allocation. The owning dispatch table carries destroy
 // and relocate slots alongside the facade methods, so destruction and moves
 // work without knowing the target type.
 //
 // Proxies of different policies interconvert as rvalues, in the same move
 // that upcasts. The source's policy never matters. This proxy accommodates
 // whatever target actually arrives, changing its storage mode when the
-// policy demands it (boxing an inline arrival onto the heap under
-// `heap_only`, un-boxing a heap arrival into the buffer under `inline_only`).
-// Only the conversions that might change the mode can throw; everything
-// else is `noexcept`, including every same-policy move.
+// policy demands it (boxing an inline arrival into dynamic storage under
+// `dynamic_only`, un-boxing a dynamic arrival into the buffer under
+// `inline_only`). Only the conversions that might change the mode can throw;
+// everything else is `noexcept`, including every same-policy move.
 //
 // That holds even for a target whose move constructor can throw, because
 // inline eligibility requires a nothrow move (see `fits_inline`). Such a
-// target only ever lives on the heap, where a move passes the pointer, and an
-// `inline_only` proxy refuses it at compile time.
+// target only ever lives in dynamic storage, where a move passes the pointer,
+// and an `inline_only` proxy refuses it at compile time.
 //
 // The proxy is deep-const, so only const-qualified facade methods dispatch
 // through a const proxy. Being move-only, it cannot be copied out of that
@@ -89,8 +89,8 @@ class proxy: public implementation::api_base_t<F, proxy<F, Policy>> {
   // The buffer rules are the policy's own, each broken rule named in the
   // error. On top of them, a proxy stores every target (it has no `direct`
   // mode; see `proxy_storage_mode_of`), so its inline buffer cannot be empty.
-  // A `heap_only` proxy keeps only the heap pointer in its storage area, so
-  // the knobs are not consulted.
+  // A `dynamic_only` proxy keeps only the pointer to its dynamic block in its
+  // storage area, so the knobs are not consulted.
   static_assert(Policy.is_well_formed());
   static_assert(!Policy.admits_inline() || (Policy.inline_size > 0),
       "a proxy stores every target, so its inline buffer cannot be empty");
@@ -105,8 +105,8 @@ public:
 
   // Inline storage capacity in bytes.
   //
-  // For `heap_only` policy, this is always 0, as the pointer it keeps instead
-  // of the buffer does not count as inline capacity.
+  // For `dynamic_only` policy, this is always 0, as the pointer it keeps
+  // instead of the buffer does not count as inline capacity.
   //
   // See `invocable_policy` for the inline-eligibility conditions.
   static constexpr size_t inline_size =
@@ -129,8 +129,8 @@ public:
   explicit proxy(std::in_place_type_t<T>, Args&&... args)
       : vtable_{&implementation::owning_vtable_for<F, F, T,
             implementation::proxy_storage_mode_of<T>(Policy)>} {
-    static_assert(
-        Policy.admits_heap() || implementation::is_inline_eligible<T>(Policy),
+    static_assert(Policy.admits_dynamic() ||
+                      implementation::is_inline_eligible<T>(Policy),
         "the target is not eligible for an inline_only proxy's inline buffer");
     if constexpr (implementation::can_store_inline<T>(Policy))
       ::new (storage_area_.buf) T(std::forward<Args>(args)...);
@@ -138,18 +138,18 @@ public:
       storage_area_.ptr = new T(std::forward<Args>(args)...);
   }
 
-  // Constructor for an owning proxy adopting a heap target already
+  // Constructor for an owning proxy adopting a dynamic target already
   // owned by a `std::unique_ptr`. (The signature ensures that it is
   // specialized on the default deleter, since proxy eventually destroys the
   // target using `delete`.)
   //
   // Usually spelled through `make_proxy`.
   //
-  // The allocation is adopted as-is: the proxy takes the heap path even for
+  // The allocation is adopted as-is: the proxy takes the dynamic path even for
   // a target the policy could store inline, so nothing is copied or moved
   // and the target's address stays stable.
   //
-  // The exception is `inline_only`, which cannot hold a heap target: it
+  // The exception is `inline_only`, which cannot hold a dynamic target: it
   // un-boxes the target into its buffer (the type is concrete here, so the fit
   // is checked at compile time) and frees the allocation.
   //
@@ -160,7 +160,7 @@ public:
   requires Proxiable<T, F>
   explicit proxy(std::unique_ptr<T> target) noexcept {
     if (!target) return;
-    if constexpr (!Policy.admits_heap()) {
+    if constexpr (!Policy.admits_dynamic()) {
       static_assert(implementation::is_inline_eligible<T>(Policy),
           "the target is not eligible for an inline_only proxy's buffer.");
       ::new (storage_area_.buf) T(std::move(*target));
@@ -175,8 +175,8 @@ public:
 
   // Move constructor.
   //
-  // Inline targets relocate through the table's move slot, while heap targets
-  // move by pointer steal.
+  // Inline targets relocate through the table's move slot, while dynamic
+  // targets move by pointer steal.
   proxy(proxy&& other) noexcept { do_adopt(other); }
 
   // Converting move constructor from an owning proxy of any facade that
@@ -292,13 +292,13 @@ public:
   // and is equally callable through one.
   //
   // Only an `inline_only` destination can ever answer no (since everything
-  // else has the heap to fall back on), and an empty source is always
+  // else has dynamic storage to fall back on), and an empty source is always
   // adoptable, to empty. It does not promise the allocation a mode-changing
   // adoption may need.
   template<Facade D, invocable_policy P>
   requires ExtendsOrIs<D, F>
   [[nodiscard]] static bool can_adopt(const proxy<D, P>& source) noexcept {
-    if constexpr (Policy.admits_heap()) {
+    if constexpr (Policy.admits_dynamic()) {
       return true;
     } else {
       if (!source) return true;
@@ -342,13 +342,13 @@ public:
   // table's type tag. On a mismatch, or an empty proxy, the result is null
   // and the proxy is untouched.
   //
-  // A heap-stored target hands over its allocation as-is, while an inline
-  // target moves onto the heap first (the one case with target activity, and
+  // A dynamic target hands over its allocation as-is, while an inline target
+  // moves into dynamic storage first (the one case with target activity, and
   // the one case that can throw, again leaving the proxy untouched).
   template<typename T>
   [[nodiscard]] std::unique_ptr<T> extract() {
     if (vtable_->vt.type_tag != &implementation::type_tag_v<T>) return nullptr;
-    if constexpr (Policy.admits_heap()) {
+    if constexpr (Policy.admits_dynamic()) {
       if (!vtable_->relocate) {
         auto* ptr = static_cast<T*>(storage_area_.ptr);
         vtable_ = empty_vtable;
@@ -362,7 +362,7 @@ public:
       return result;
     } else {
       // Unreachable: an immovable target is never stored inline, and a
-      // `heap_only` proxy stores nothing inline.
+      // `dynamic_only` proxy stores nothing inline.
       return nullptr;
     }
   }
@@ -406,21 +406,21 @@ public:
   }
 
 private:
-  // A `heap_only` proxy shrinks the buffer to the pointer it overlays, so the
-  // whole handle is two words, like a view.
+  // A `dynamic_only` proxy shrinks the buffer to the pointer it overlays, so
+  // the whole handle is two words, like a view.
   static constexpr size_t buf_size = Policy.buffer_size();
   static constexpr size_t buf_align = Policy.buffer_align();
 
   using storage_area_t = implementation::storage_area<buf_size, buf_align>;
 
-  // The target address, inline or heap, or the buffer's address when empty
+  // The target address, inline or dynamic, or the buffer's address when empty
   // (whose contents the empty thunks never read).
   //
   // The active union member, and emptiness itself, are keyed by the table
-  // (`relocate` null means heap while the empty table's is `empty_relocate`).
-  // This is an invariant every write site maintains but the static analyzer
-  // cannot see, so the union reads here and in `do_adopt`, `try_downcast`,
-  // `extract`, and the `shared_proxy` adoption suppress its
+  // (`relocate` null means dynamic while the empty table's is
+  // `empty_relocate`). This is an invariant every write site maintains but the
+  // static analyzer cannot see, so the union reads here and in `do_adopt`,
+  // `try_downcast`, `extract`, and the `shared_proxy` adoption suppress its
   // uninitialized-value and use-after-release checks.
   [[nodiscard]] void* target() noexcept {
     // NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
@@ -459,7 +459,7 @@ private:
   //
   // Only the mode-changing routes can throw (the boxing allocation, or
   // `std::length_error` on a refusal, when an erased target cannot be stored
-  // inline and the policy forbids the heap), and a throw happens before
+  // inline and the policy forbids dynamic storage), and a throw happens before
   // anything moves, leaving `other` intact and `*this` empty. The routes
   // that move the target (relocating, un-boxing, and the move into a fresh
   // box) never throw doing so, since only a nothrow-move target is ever
@@ -477,8 +477,8 @@ private:
       vtable_ = vt;
       break;
     case adoption::box:
-      storage_area_.ptr = vt->to_heap(other.storage_area_.buf);
-      vtable_ = vt->heap_table;
+      storage_area_.ptr = vt->to_dynamic(other.storage_area_.buf);
+      vtable_ = vt->dynamic_table;
       break;
     case adoption::hand_over:
       // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign): see target
@@ -504,10 +504,11 @@ private:
   // proxy, arriving from a proxy of policy `P`; see `adoption_of`.
   //
   // The table is the arrival's witness: `relocate` marks an inline target,
-  // nothrow-move by eligibility, and `to_inline` a heap target that could live
-  // inline; `size` and `align` are its footprint. When every inline target
-  // the source policy admits is guaranteed to fit this buffer, which covers
-  // every same-policy move, an inline arrival skips the runtime fit check.
+  // nothrow-move by eligibility, and `to_inline` a dynamic target that could
+  // live inline; `size` and `align` are its footprint. When every inline
+  // target the source policy admits is guaranteed to fit this buffer, which
+  // covers every same-policy move, an inline arrival skips the runtime fit
+  // check.
   template<invocable_policy P>
   static adoption adoption_for(const owning_vtable_t* vt) noexcept {
     if (vt->relocate) {
@@ -567,8 +568,8 @@ requires Proxiable<T, F>
   return proxy<F, Policy>{std::in_place_type<T>, std::forward<Args>(args)...};
 }
 
-// `make_proxy` to make an owning `proxy` of facade `F`, adopting a heap target
-// already owned by a `std::unique_ptr`; see the adopting constructor.
+// `make_proxy` to make an owning `proxy` of facade `F`, adopting a dynamic
+// target already owned by a `std::unique_ptr`; see the adopting constructor.
 template<Facade F, invocable_policy Policy = invocable_policy{}, typename T>
 requires Proxiable<T, F>
 [[nodiscard]] proxy<F, Policy> make_proxy(std::unique_ptr<T> target) noexcept {

@@ -42,8 +42,8 @@ inline namespace optstringview {
 // freely in both directions. The wrapper supplies the read-only view API,
 // support for the null/empty distinction, and the `std::optional` interface;
 // this class adds the lenient, null-aware constructors and the reslicing
-// operations (`substr`, `remove_prefix`, `remove_suffix`) that its lack of any
-// invariant makes safe.
+// operations (`substr`, `subview`, `remove_prefix`, `remove_suffix`) that its
+// lack of any invariant makes safe.
 //
 // Unlike using `std::string` for everything, this class avoids the overhead of
 // copying while still preserving the distinction between `empty` and `null`.
@@ -141,8 +141,8 @@ public:
   requires(!tagged) && std::convertible_to<const T&, view_t> &&
           (!std::convertible_to<const T&, basic_opt_string_view>)
   constexpr basic_opt_string_view&
-  operator=(const T& r) noexcept(noexcept(view_t{r})) {
-    base::sv_ = view_t{r};
+  operator=(const T& r) noexcept(noexcept(base::from_viewable(r))) {
+    base::sv_ = base::from_viewable(r);
     return *this;
   }
 
@@ -152,6 +152,11 @@ public:
   [[nodiscard]] constexpr basic_opt_string_view
   substr(size_type pos = 0, size_type n = npos) const {
     return basic_opt_string_view{base::sv_.substr(pos, n)};
+  }
+  // The same as `substr`, as it is for `std::string_view`.
+  [[nodiscard]] constexpr basic_opt_string_view
+  subview(size_type pos = 0, size_type n = npos) const {
+    return substr(pos, n);
   }
   constexpr void remove_prefix(size_type n) { base::sv_.remove_prefix(n); }
   constexpr void remove_suffix(size_type n) { base::sv_.remove_suffix(n); }

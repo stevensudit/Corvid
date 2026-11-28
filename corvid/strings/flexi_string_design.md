@@ -64,7 +64,7 @@ using readonly_string = basic_flexi_string<const char>;
 - **Policy** is a value-type template parameter in the style of `invocable_policy`, with its own struct (section 12).
 - **Allocation.** In v1 the string allocates with `new value_type[n]` and frees with `delete[]`. (The element type is the unqualified `value_type` in both families, because a buffer allocated as `const char` could never be filled.) There is no allocator parameter. This is what makes buffer exchange exactly paired (section 11). Allocator support is deferred (section 15).
 - **`size_type` is `size_t`** in the public interface, whatever the policy does to the stored fields.
-- **Track the standard.** Support current `std::string` members, including C++26's `subview`. The `string_view_wrapper` family should gain `subview` wherever it offers `substr`.
+- **Track the standard.** Support current `std::string` members, including C++26's `subview`. The `string_view_wrapper` family offers `subview` wherever it offers `substr`.
 
 Names marked _(placeholder)_ should be aligned with existing Corvid conventions.
 
@@ -363,7 +363,7 @@ Every constructor and assignment from a non-family type calls `is_null_string` o
 - **Comparison operators** follow the `string_view_wrapper` pattern: `operator==` and `operator<=>` are hidden friend templates whose right-hand side is any type convertible to the view, and each compares the two views. Mixed comparisons among FS, RS, `std::string`, views and literals then resolve without ambiguity, and so do comparisons between two family types.
 - **A null right-hand side is not converted.** The operators pass the right-hand side through `is_null_string` first, and compare against an empty view when it reports null. A null `const char*` is therefore safe to compare with, and it equals a null or an empty string. Comparison with `nullptr` itself does not compile. `s == nullptr` would have to be true for an empty string that is not null, which blurs the very distinction that the null state exists to keep. `null()` asks that question. `string_view_wrapper` gets the same change.
 - **`operator==` checks identity first.** If the pointers and sizes match, the strings are equal without comparing characters. Borrowed buffers make this relatively common for `readonly_string`.
-- **`view()`** returns `std::basic_string_view`. **`c_view()`** returns `cstring_view`. `fixed_string::cview()` is to be renamed `c_view()` to match, echoing `c_str()`.
+- **`view()`** returns `std::basic_string_view`. **`c_view()`** returns `cstring_view`. `fixed_string::c_view()` has the same name, echoing `c_str()`.
 - The conversion to `std::basic_string_view` is implicit. The conversion to `cstring_view` is explicit.
   (We considered converting implicitly to `cstring_view`, since that better preserves the nullability and termination, but it breaks the basic idea that strings convert to `std::string_view`, and you can always use `c_view` explicitly if you want a `cstring_view`.)
 - **Required integrations:** `operator<<`, `std::hash`, and `std::formatter` (with range formatting disabled, as for other Corvid string types). Probably easiest to implement by just formatting the `c_view()` return value.
@@ -401,7 +401,7 @@ A templated free function that decides whether an object counts as a null string
 - a `std::basic_string_view` whose `data()` is null (consistent with how `string_view_wrapper` already reads views);
 - a `std::unique_ptr<char[]>` or `std::shared_ptr<char[]>` or other smart pointer or pointer-like type that returns a null pointer to the character.
 
-`string_view_wrapper` should be updated to use this to detect a `null()` member on its source during conversion, and on the right-hand side of its comparisons (section 8).
+`string_view_wrapper` uses this to detect a `null()` member on its source during conversion, and on the right-hand side of its comparisons (section 8).
 
 ## 10. Interop with `std::string`
 
@@ -462,7 +462,7 @@ struct string_buffer {
 
 ## 12. Policy
 
-`basic_flexi_string` takes its own policy struct. It reuses the `storage_policy` enum that `invocable_policy.h` defines today, which moves to a new shared header, `corvid/meta/storage_policy.h`. As part of the move, "heap" is renamed to "dynamic" across the board. The enumerators become `inline_only`, `dynamic_only` and `inline_or_dynamic`, and the rest of the invocable vocabulary follows: `invocable_policy::heap`, `admits_heap`, and the prose in the headers, docs and tests of `flexi_function` and `proxy`. The other `invocable_policy` fields do not apply to strings.
+`basic_flexi_string` takes its own policy struct. It reuses the `storage_policy` enum that `invocable_policy` also uses, from the shared header `corvid/meta/storage_policy.h`. The enumerators are `inline_only`, `dynamic_only` and `inline_or_dynamic`. The other `invocable_policy` fields do not apply to strings.
 
 Fields the string policy needs:
 
@@ -676,15 +676,15 @@ Whether `flexi_function` can be usable in constant evaluation. Uninitialized buf
 
 ## 17. Existing Corvid code this builds on
 
-| File                                    | Relevance                                                                                                                                                                                                             |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `corvid/strings/string_view_wrapper.h`  | Null and empty semantics, `null()`, `same()`, the optional-style interface and the comparison pattern; future home of `is_null_string`, which it will use to detect `null()` on sources                               |
-| `corvid/strings/opt_string_view.h`      | Nullable view; conversion target; model for null formatting; offers `substr`, so it is to offer `subview` as well                                                                                                     |
-| `corvid/strings/cstring_view.h`         | Terminated view with the `_csv` literal; the payload of the borrow wrappers; its `c_str()` is the model for null handling                                                                                             |
-| `corvid/meta/fixed_string.h`            | `cview()` to be renamed `c_view()`; no dependency in the other direction                                                                                                                                              |
-| `corvid/meta/invoke/flexi_function.h`   | Model for the policy parameter, policy-dependent storage and conversion between specializations                                                                                                                       |
-| `corvid/meta/invoke/invocable_policy.h` | Current home of the `storage_policy` enum, which moves to `corvid/meta/storage_policy.h` with "heap" renamed to "dynamic"                                                                                             |
-| `corvid/strings/no_zero.h`              | Buffer-style resizing of a `std::string` through `resize_and_overwrite`, which leaves the contents indeterminate and so breaks that function's precondition; `resize_uninitialized` does the same within its contract |
+| File                                   | Relevance                                                                                                                                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `corvid/strings/string_view_wrapper.h` | Null and empty semantics, `null()`, `same()`, the optional-style interface and the comparison pattern; home of `is_null_string`, which it uses to detect `null()` on sources                                          |
+| `corvid/strings/opt_string_view.h`     | Nullable view; conversion target; model for null formatting; offers `subview` beside `substr`                                                                                                                         |
+| `corvid/strings/cstring_view.h`        | Terminated view with the `_csv` literal; the payload of the borrow wrappers; its `c_str()` is the model for null handling                                                                                             |
+| `corvid/meta/fixed_string.h`           | `c_view()` returns a `cstring_view`; no dependency in the other direction                                                                                                                                             |
+| `corvid/meta/invoke/flexi_function.h`  | Model for the policy parameter, policy-dependent storage and conversion between specializations                                                                                                                       |
+| `corvid/meta/storage_policy.h`         | Home of the `storage_policy` enum, which `invocable_policy` shares                                                                                                                                                    |
+| `corvid/strings/no_zero.h`             | Buffer-style resizing of a `std::string` through `resize_and_overwrite`, which leaves the contents indeterminate and so breaks that function's precondition; `resize_uninitialized` does the same within its contract |
 
 ## Appendix A. Survey of string layouts
 

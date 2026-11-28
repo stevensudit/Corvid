@@ -38,7 +38,7 @@ namespace {
 constexpr auto dflt = invocable_policy::basic;
 constexpr auto silent = dflt.with(on_empty::silent);
 constexpr auto terminating = dflt.with(on_empty::terminate);
-constexpr auto heap_only = invocable_policy::heap;
+constexpr auto dynamic_only = invocable_policy::dynamic;
 constexpr auto big_inline = dflt.with_storage_size(96);
 
 // The starting points and the size arithmetic, on a 64-bit platform.
@@ -53,7 +53,8 @@ static_assert(
 static_assert(
     invocable_policy::fixed.with_storage_size(40, 32).inline_size == 64);
 static_assert(sizeof(flexi_function<int()>) == 4 * sizeof(void*));
-static_assert(sizeof(flexi_function<int(), heap_only>) == 3 * sizeof(void*));
+static_assert(
+    sizeof(flexi_function<int(), dynamic_only>) == 3 * sizeof(void*));
 static_assert(sizeof(fixed_function<int(), 64>) == 64);
 
 // An empty inline_only buffer is legal and takes no space: the wrapper is the
@@ -86,7 +87,8 @@ struct throwing_mover {
   int operator()() const noexcept { return v; }
 };
 
-// Counts live instances so heap and inline destruction can be checked alike.
+// Counts live instances so dynamic and inline destruction can be checked
+// alike.
 struct counted {
   int* count;
   explicit counted(int* c) noexcept : count{c} { ++*count; }
@@ -133,7 +135,7 @@ struct widget {
 static_assert(std::is_same_v<fixed_function<int(), 64>,
     flexi_function<int(),
         invocable_policy{.inline_size = 64 - (2 * sizeof(void*)),
-            .storage = invocables::storage_policy::inline_only}>>);
+            .storage = storage_policy::inline_only}>>);
 static_assert(is_fixed_function_v<fixed_function<int(), 64>>);
 static_assert(!is_fixed_function_v<flexi_function<int(), dflt>>);
 static_assert(is_flexi_function_v<fixed_function<int(), 64>>);
@@ -151,12 +153,13 @@ concept CanSpellHook = requires {
 static_assert(CanSpellHook<int(char) const, int(char)>);
 static_assert(!CanSpellHook<int(char) const, int(char) const>);
 static_assert(!CanSpellHook<int(), void()>);
-static_assert(sizeof(flexi_function<int(), heap_only>) == 3 * sizeof(void*));
-static_assert(flexi_function<int(), heap_only>::inline_size == 0);
+static_assert(
+    sizeof(flexi_function<int(), dynamic_only>) == 3 * sizeof(void*));
+static_assert(flexi_function<int(), dynamic_only>::inline_size == 0);
 static_assert(flexi_function<int(), dflt>::inline_size == 2 * sizeof(void*));
 
-// An inline_only buffer may be aligned below the default: with no heap
-// pointer to hold, nothing forces the buffer up to the default geometry.
+// An inline_only buffer may be aligned below the default: with no pointer to a
+// dynamic block to hold, nothing forces the buffer up to the default geometry.
 constexpr auto lean = invocable_policy::fixed.with_storage_size(
     2 * sizeof(void*), alignof(void*));
 static_assert(lean.inline_size == 2 * sizeof(void*));
@@ -179,21 +182,21 @@ static_assert(
 static_assert(
     !std::is_nothrow_constructible_v<flexi_function<int(), dflt>, fat_fn>);
 static_assert(!std::is_nothrow_constructible_v<
-    flexi_function<int(), heap_only>, int (*)()>);
+    flexi_function<int(), dynamic_only>, int (*)()>);
 
 #pragma region Storage
 
-TEST_CASE("Heap fallback", "[flexi_function]") {
+TEST_CASE("Dynamic fallback", "[flexi_function]") {
   int live{};
   {
-    // Too big for the buffer: heap.
+    // Too big for the buffer: dynamic.
     flexi_function<int(), dflt> fat{fat_fn{}};
     CHECK(fat);
     CHECK(fat() == 7);
     CHECK(fat.size() == sizeof(fat_fn));
     CHECK(fat.capacity() == dflt.inline_size);
 
-    // Throwing move: heap, even though it would fit.
+    // Throwing move: dynamic, even though it would fit.
     flexi_function<int(), dflt> tm{throwing_mover{3}};
     CHECK(tm() == 3);
 
@@ -202,20 +205,21 @@ TEST_CASE("Heap fallback", "[flexi_function]") {
     CHECK(live == 1);
     CHECK(small() == 1);
 
-    // heap_only: everything on the heap, destroyed on the way out.
-    flexi_function<int(), heap_only> h{counted{&live}};
+    // dynamic_only: everything in dynamic storage, destroyed on the way out.
+    flexi_function<int(), dynamic_only> h{counted{&live}};
     CHECK(live == 2);
     CHECK(h() == 1);
     CHECK(h.size() == sizeof(counted));
     CHECK(h.capacity() == 0);
 
-    // Heap-to-heap move hands over the block without touching the callable.
-    flexi_function<int(), heap_only> h2{std::move(h)};
+    // Dynamic-to-dynamic move hands over the block without touching the
+    // callable.
+    flexi_function<int(), dynamic_only> h2{std::move(h)};
     CHECK(live == 2);
     CHECK(!h);
     CHECK(h2() == 1);
   }
-  // The heap blocks were freed through the erased lifespan thunk, which
+  // The dynamic blocks were freed through the erased lifespan thunk, which
   // reads the pointer back through the storage address; the analyzer
   // cannot connect that read to the `storage_area_.ptr` it saw written.
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -232,22 +236,22 @@ TEST_CASE("Cross-policy transplant", "[flexi_function]") {
   CHECK(!a);
   CHECK(b() == 1);
 
-  // A heap arrival into a heap-admitting policy stays boxed: the block is
-  // handed over as is, even though the bigger buffer could hold it.
+  // A dynamic arrival into a dynamic-admitting policy stays boxed: the block
+  // is handed over as is, even though the bigger buffer could hold it.
   flexi_function<int(), dflt> fat{fat_fn{}};
   flexi_function<int(), big_inline> roomy{std::move(fat)};
   CHECK(roomy() == 7);
   CHECK(roomy.size() == sizeof(fat_fn));
 
-  // The same block is handed over again into a smaller heap-admitting
-  // buffer; a heap arrival is never re-boxed.
+  // The same block is handed over again into a smaller dynamic-admitting
+  // buffer; a dynamic arrival is never re-boxed.
   flexi_function<int(), dflt> back{std::move(roomy)};
   CHECK(!roomy);
   CHECK(back() == 7);
 
-  // An inline arrival into a buffer too small for it is boxed onto the heap,
-  // which costs one move (into the block). Handing that block back to a
-  // buffer that could hold it costs none.
+  // An inline arrival into a buffer too small for it is boxed into dynamic
+  // storage, which costs one move (into the block). Handing that block back to
+  // a buffer that could hold it costs none.
   int fat_moves{};
   flexi_function<int(), big_inline> wide{fat_counted{&fat_moves}};
   CHECK(fat_moves == 1);
@@ -260,9 +264,9 @@ TEST_CASE("Cross-policy transplant", "[flexi_function]") {
   CHECK(fat_moves == 2);
   CHECK(handed() == 7);
 
-  // Into heap_only, an inline arrival is boxed; back out, the block is
+  // Into dynamic_only, an inline arrival is boxed; back out, the block is
   // handed over, un-boxing only when the destination is inline_only (below).
-  flexi_function<int(), heap_only> boxed{std::move(b)};
+  flexi_function<int(), dynamic_only> boxed{std::move(b)};
   CHECK(live == 1);
   CHECK(boxed() == 1);
   flexi_function<int(), dflt> unboxed{std::move(boxed)};
@@ -281,7 +285,7 @@ TEST_CASE("Cross-policy transplant", "[flexi_function]") {
   CHECK(target() == 0);
   CHECK(back() == 7);
 
-  // An inline_only destination accepts a heap arrival that fits.
+  // An inline_only destination accepts a dynamic arrival that fits.
   fixed_function<int(), 64> fits{std::move(unboxed)};
   CHECK(live == 1);
   CHECK(fits() == 1);
@@ -299,10 +303,10 @@ static_assert(invocables::implementation::is_direct_eligible<nine_fn>());
 static_assert(!invocables::implementation::is_direct_eligible<counted>());
 static_assert(!invocables::implementation::is_direct_eligible<int (*)()>());
 
-// Storing a direct callable is noexcept under every policy, heap_only
+// Storing a direct callable is noexcept under every policy, dynamic_only
 // included, because nothing is stored.
-static_assert(std::is_nothrow_constructible_v<flexi_function<int(), heap_only>,
-    nine_fn>);
+static_assert(std::is_nothrow_constructible_v<
+    flexi_function<int(), dynamic_only>, nine_fn>);
 
 TEST_CASE("Direct-only wrapper", "[flexi_function]") {
   using direct_fn = fixed_function<int(), 2 * sizeof(void*)>;
@@ -346,7 +350,7 @@ TEST_CASE("constant_fn calls a compile-time target directly",
   flexi_function<int(), dflt> a{constant_fn<plain_seven>{}};
   CHECK(a() == 7);
   CHECK(a.size() == 0);
-  flexi_function<int(), heap_only> b{constant_fn<&plain_seven>{}};
+  flexi_function<int(), dynamic_only> b{constant_fn<&plain_seven>{}};
   CHECK(b() == 7);
   CHECK(b.size() == 0);
 
@@ -432,13 +436,13 @@ TEST_CASE("Strict enforcement refuses raw pointers at the border",
 
 TEST_CASE("Direct callables are not stored", "[flexi_function]") {
   // A captureless lambda and a data-free functor occupy no storage under any
-  // policy, so heap_only allocates nothing for them.
+  // policy, so dynamic_only allocates nothing for them.
   flexi_function<int(), dflt> lam{[] { return 5; }};
   CHECK(lam);
   CHECK(lam() == 5);
   CHECK(lam.size() == 0);
 
-  flexi_function<int(), heap_only> h{nine_fn{}};
+  flexi_function<int(), dynamic_only> h{nine_fn{}};
   CHECK(h);
   CHECK(h() == 9);
   CHECK(h.size() == 0);
@@ -449,13 +453,13 @@ TEST_CASE("Direct callables are not stored", "[flexi_function]") {
   CHECK(stateful.size() == sizeof(counted));
 
   // Transplants go anywhere: into the leanest inline_only buffer, into
-  // heap_only, and back, without touching either side's storage.
+  // dynamic_only, and back, without touching either side's storage.
   CHECK(flexi_function<int(), lean>::can_adopt(lam));
   flexi_function<int(), lean> tiny{std::move(lam)};
   CHECK(!lam);
   CHECK(tiny() == 5);
   CHECK(tiny.size() == 0);
-  flexi_function<int(), heap_only> boxed{std::move(tiny)};
+  flexi_function<int(), dynamic_only> boxed{std::move(tiny)};
   CHECK(!tiny);
   CHECK(boxed() == 5);
   CHECK(boxed.size() == 0);
@@ -494,7 +498,7 @@ TEST_CASE("Can adopt", "[flexi_function]") {
   flexi_function<int(), big_inline> hollow;
   CHECK(small_ff::can_adopt(hollow));
 
-  // A destination with heap fallback always accommodates.
+  // A destination with dynamic fallback always accommodates.
   CHECK((flexi_function<int(), dflt>::can_adopt(fat)));
 }
 
@@ -563,7 +567,7 @@ TEST_CASE("Trivially copyable lvalues are copied in", "[flexi_function]") {
   static_assert(std::is_constructible_v<fn_t, decltype(heavy)&&>);
   fn_t d{std::move(heavy)};
   CHECK(d() == 1);
-  // The analyzer loses the heap block here as in "Heap fallback".
+  // The analyzer loses the dynamic block here as in "Dynamic fallback".
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 

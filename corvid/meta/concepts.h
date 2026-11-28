@@ -227,6 +227,11 @@ concept PointerLike = Dereferenceable<T> && BoolLike<T>;
 template<typename T>
 concept RawPointer = std::is_pointer_v<std::remove_cvref_t<T>>;
 
+// `T` must be a raw pointer to a `CharType`, which may be const.
+template<typename T>
+concept CharTypePointer =
+    RawPointer<T> && CharType<std::remove_pointer_t<std::remove_cvref_t<T>>>;
+
 // `T` must be like a pointer but not be a raw one.
 template<typename T>
 concept SmartPointer = PointerLike<T> && (!RawPointer<T>);

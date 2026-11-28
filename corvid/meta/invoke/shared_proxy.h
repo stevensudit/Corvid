@@ -281,9 +281,9 @@ public:
   // The unique ownership becomes shared (like in Rust: `Box<dyn T>` into
   // `Rc<dyn T>`), consuming the source.
   //
-  // A heap-stored target is adopted as-is, the owning table's destroy slot
+  // A dynamic target is adopted as-is, the owning table's destroy slot
   // becoming the control block's deleter, so only the control block allocates.
-  // An inline target moves onto the heap first.
+  // An inline target moves into dynamic storage first.
   //
   // On a throw from the control-block allocation, the target is destroyed
   // rather than leaked, and the source is left empty (the same contract as
@@ -304,8 +304,8 @@ public:
     void* ptr{};
     void (*destroy)(void*) noexcept {};
     if (src->relocate) {
-      ptr = ovt->to_heap(source.storage_area_.buf);
-      destroy = ovt->heap_table->destroy;
+      ptr = ovt->to_dynamic(source.storage_area_.buf);
+      destroy = ovt->dynamic_table->destroy;
     } else {
       // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign): see target
       ptr = source.storage_area_.ptr;

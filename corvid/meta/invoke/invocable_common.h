@@ -38,7 +38,7 @@ namespace invocables {
 // owners' empty invokers follow one rule in one place.
 //
 // The `storage_area` is the raw storage an owner keeps, and the housekeeping
-// (`destroy_inline`, `destroy_heap`, `relocate_inline`, `box`, `unbox`) is
+// (`destroy_inline`, `destroy_dynamic`, `relocate_inline`, `box`, `unbox`) is
 // what an owner does to a target in either of its homes, over the erased
 // address of that storage.
 //
@@ -120,15 +120,15 @@ struct empty_call_traits {
 namespace implementation {
 
 // `storage_area` is the raw storage an owner keeps behind its dispatch state:
-// a buffer for an inline target, overlaid by the pointer to a heap target's
+// a buffer for an inline target, overlaid by the pointer to a dynamic target's
 // block.
 //
-// A union rather than a byte array, so that the heap pointer is read and
-// written as the pointer it is, with no reinterpretation, and so that both
-// homes share the one address an owner hands its thunks erased. Which member
-// is live, and whether either is, is keyed by the owner's dispatch state, so
-// an owner leaves it uninitialized rather than zeroing the buffer on every
-// construction.
+// A union rather than a byte array, so that the pointer to a dynamic block is
+// read and written as the pointer it is, with no reinterpretation, and so that
+// both homes share the one address an owner hands its thunks erased. Which
+// member is live, and whether either is, is keyed by the owner's dispatch
+// state, so an owner leaves it uninitialized rather than zeroing the buffer on
+// every construction.
 //
 // The pointer is a `void*` because the storage is one member of an owner
 // that holds any target type; the type comes back where the owner's thunks
@@ -160,9 +160,9 @@ void destroy_inline(T* target) noexcept {
   target->~T();
 }
 
-// Destroy `target`, which lives in a heap block, freeing the block.
+// Destroy `target`, which lives in a dynamic block, freeing the block.
 template<typename T>
-void destroy_heap(T* target) noexcept {
+void destroy_dynamic(T* target) noexcept {
   delete target;
 }
 
@@ -177,8 +177,8 @@ void relocate_inline(T* from, void* to) noexcept {
   from->~T();
 }
 
-// Move the target at `from`, which lives in a storage area, into a fresh heap
-// block, destroying the source, and return the block.
+// Move the target at `from`, which lives in a storage area, into a fresh
+// dynamic block, destroying the source, and return the block.
 //
 // The allocation can throw, and it throws before the source is touched.
 template<typename T>
@@ -188,7 +188,7 @@ T* box(T* from) {
   return block;
 }
 
-// Move the target at `from`, which lives in a heap block, into the storage
+// Move the target at `from`, which lives in a dynamic block, into the storage
 // area at `to`, freeing the block.
 //
 // The caller has already established the fit and the nothrow move (see

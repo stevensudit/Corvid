@@ -692,14 +692,14 @@ public:
   template<typename T>
   requires std::convertible_to<const T&, view_t>
   [[nodiscard]] friend constexpr bool operator==(const enum_named_value& l,
-      const T& r) noexcept(noexcept(view_t{r})) {
-    return (l.view() == view_t{r});
+      const T& r) noexcept(noexcept(enum_named_value::from_viewable(r))) {
+    return (l.view() == enum_named_value::from_viewable(r));
   }
   template<typename T>
   requires std::convertible_to<const T&, view_t>
   [[nodiscard]] friend constexpr auto operator<=>(const enum_named_value& l,
-      const T& r) noexcept(noexcept(view_t{r})) {
-    return l.view() <=> view_t{r};
+      const T& r) noexcept(noexcept(enum_named_value::from_viewable(r))) {
+    return l.view() <=> enum_named_value::from_viewable(r);
   }
 
   // Against a bare enum value, only the enum is compared.

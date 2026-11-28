@@ -275,6 +275,10 @@ TEST_CASE("TaggedMutators", "[tagged_string_view]") {
     CHECK(a.substr(6) == "world");
     CHECK(a.substr(0, 5) == "hello");
 
+    static_assert(std::is_same_v<decltype(alpha{}.subview(0)), alpha>);
+    CHECK(a.subview(6) == "world");
+    CHECK(a.subview(0, 5) == "hello");
+
     alpha b{"hello world"sv};
     b.remove_prefix(6);
     CHECK(b == "world");

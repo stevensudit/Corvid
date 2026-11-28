@@ -990,7 +990,7 @@ struct life_stats {
 
 // `strongbox` is a move-only lifetime-counting target. `Pad` scales the
 // footprint so one instantiation fits the proxy's inline buffer and another
-// forces the heap path.
+// forces the dynamic path.
 template<size_t Pad>
 struct strongbox {
   explicit strongbox(life_stats& stats) noexcept : stats_{&stats} {
@@ -1107,7 +1107,7 @@ consteval auto corvid_proxy_spec(keepsake*, tin*) {
   return prox::make_proxy_spec<keepsake, tin>();
 }
 
-// One size fits the inline buffer exactly, the other forces the heap path.
+// One size fits the inline buffer exactly, the other forces the dynamic path.
 using small_box = strongbox<4>;
 using big_box = strongbox<64>;
 static_assert(sizeof(small_box) <= proxy<lockbox>::inline_size);
@@ -1116,12 +1116,12 @@ using small_coffer = coffer<4>;
 using big_coffer = coffer<64>;
 
 // Storage policies the tests exercise, against the default's two-pointer
-// buffer with heap fallback. Buffer sizes go through `padded_size`, as the
+// buffer with dynamic fallback. Buffer sizes go through `padded_size`, as the
 // policy requires, so they conform on any platform alignment.
 namespace policies {
 constexpr invocable_policy big_inline{.inline_size = padded_size(96)};
 constexpr auto inline_only = invocable_policy::fixed;
-constexpr auto heap_only = invocable_policy::heap;
+constexpr auto dynamic_only = invocable_policy::dynamic;
 constexpr invocable_policy big_align{
     .inline_size = padded_size(96, 2 * alignof(std::max_align_t)),
     .inline_align = 2 * alignof(std::max_align_t)};
@@ -1323,7 +1323,7 @@ static_assert(
         invocable_policy::basic) == invocables::storage_mode::inlined);
 static_assert(
     prox::implementation::proxy_storage_mode_of<stateless_target>(
-        invocable_policy::heap) == invocables::storage_mode::dynamic);
+        invocable_policy::dynamic) == invocables::storage_mode::dynamic);
 
 // Noexcept conformance: the binding itself must be noexcept.
 static_assert(Proxiable<lawman, hair_trigger>);
@@ -1711,10 +1711,10 @@ static_assert(!std::constructible_from<proxy<gunslinger>, proxy<lockbox>&&>);
 static_assert(Proxiable<small_box, vault>);
 static_assert(prox::Extends<vault, lockbox>);
 
-// Storage policies size the handle: a `heap_only` proxy carries no buffer,
+// Storage policies size the handle: a `dynamic_only` proxy carries no buffer,
 // so it is two words like a view, and a bigger buffer grows the handle.
 static_assert(
-    sizeof(proxy<lockbox, policies::heap_only>) == 2 * sizeof(void*));
+    sizeof(proxy<lockbox, policies::dynamic_only>) == 2 * sizeof(void*));
 static_assert(
     sizeof(proxy<lockbox, policies::big_inline>) > sizeof(proxy<lockbox>));
 static_assert(
@@ -1731,15 +1731,15 @@ static_assert(std::constructible_from<proxy<lockbox, policies::big_inline>,
 static_assert(std::constructible_from<proxy<lockbox>,
     proxy<lockbox, policies::big_inline>&&>);
 static_assert(std::constructible_from<proxy<lockbox>,
-    proxy<lockbox, policies::heap_only>&&>);
-static_assert(std::constructible_from<proxy<lockbox, policies::heap_only>,
+    proxy<lockbox, policies::dynamic_only>&&>);
+static_assert(std::constructible_from<proxy<lockbox, policies::dynamic_only>,
     proxy<lockbox>&&>);
 static_assert(std::constructible_from<proxy<lockbox>,
     proxy<lockbox, policies::inline_only>&&>);
 static_assert(std::constructible_from<proxy<lockbox, policies::inline_only>,
     proxy<lockbox>&&>);
 static_assert(std::constructible_from<proxy<lockbox, policies::inline_only>,
-    proxy<lockbox, policies::heap_only>&&>);
+    proxy<lockbox, policies::dynamic_only>&&>);
 static_assert(std::constructible_from<proxy<lockbox, policies::big_inline>,
     proxy<vault>&&>);
 static_assert(std::is_nothrow_constructible_v<proxy<lockbox>, proxy<vault>&&>);
@@ -1748,10 +1748,10 @@ static_assert(std::is_nothrow_constructible_v<
 static_assert(!std::is_nothrow_constructible_v<proxy<lockbox>,
     proxy<lockbox, policies::big_inline>&&>);
 static_assert(!std::is_nothrow_constructible_v<
-    proxy<lockbox, policies::heap_only>, proxy<lockbox>&&>);
+    proxy<lockbox, policies::dynamic_only>, proxy<lockbox>&&>);
 static_assert(
-    std::is_nothrow_constructible_v<proxy<lockbox, policies::heap_only>,
-        proxy<lockbox, policies::heap_only>&&>);
+    std::is_nothrow_constructible_v<proxy<lockbox, policies::dynamic_only>,
+        proxy<lockbox, policies::dynamic_only>&&>);
 static_assert(!std::is_nothrow_constructible_v<
     proxy<lockbox, policies::inline_only>, proxy<lockbox>&&>);
 static_assert(
@@ -1768,7 +1768,8 @@ concept CanTryDowncast = requires(P p) {
   std::move(p).template try_downcast<D>();
 };
 static_assert(CanTryDowncast<proxy<gunslinger>, ranger>);
-static_assert(CanTryDowncast<proxy<gunslinger, policies::heap_only>, ranger>);
+static_assert(
+    CanTryDowncast<proxy<gunslinger, policies::dynamic_only>, ranger>);
 static_assert(!CanTryDowncast<proxy<gunslinger>, lockbox>);
 static_assert(!CanTryDowncast<proxy<gunslinger>, gunslinger>);
 static_assert(CanTryDowncast<proxy_view<gunslinger>, ranger>);
@@ -2375,14 +2376,14 @@ TEST_CASE("Owning proxy, inline target", "[proxy]") {
   CHECK(stats.destroyed == stats.constructed);
 }
 
-TEST_CASE("Owning proxy, heap target", "[proxy]") {
+TEST_CASE("Owning proxy, dynamic target", "[proxy]") {
   life_stats stats;
   if (true) {
     auto p = make_proxy<lockbox, big_box>(stats);
     CHECK(stats.constructed == 1);
     CHECK(p.call<"add">(7) == 7);
 
-    // Heap targets move by pointer steal, so there's no target activity at
+    // Dynamic targets move by pointer steal, so there's no target activity at
     // all.
     auto q = std::move(p);
     CHECK(stats.moves == 0);
@@ -2901,18 +2902,18 @@ TEST_CASE("Owning upcast lifetimes", "[proxy]") {
   }
   CHECK(stats.destroyed == stats.constructed);
 
-  life_stats heap_stats;
+  life_stats dynamic_stats;
   if (true) {
-    // A heap target moves by pointer steal, with no target activity.
-    auto pv = make_proxy<vault, big_box>(heap_stats);
+    // A dynamic target moves by pointer steal, with no target activity.
+    auto pv = make_proxy<vault, big_box>(dynamic_stats);
     CHECK(pv.call<"add">(7) == 7);
     proxy<lockbox> pl = std::move(pv);
-    CHECK(heap_stats.moves == 0);
-    CHECK(heap_stats.constructed == 1);
-    CHECK(heap_stats.destroyed == 0);
+    CHECK(dynamic_stats.moves == 0);
+    CHECK(dynamic_stats.constructed == 1);
+    CHECK(dynamic_stats.destroyed == 0);
     CHECK(pl.call<"gold">() == 7);
   }
-  CHECK(heap_stats.destroyed == heap_stats.constructed);
+  CHECK(dynamic_stats.destroyed == dynamic_stats.constructed);
 }
 
 #pragma endregion
@@ -2922,14 +2923,13 @@ TEST_CASE("Owning upcast lifetimes", "[proxy]") {
 // target, e.g. `make_proxy<lockbox, big_box, policies::inline_only>(stats)`,
 // fires a single clean error from the in-place constructor: "static
 // assertion failed due to requirement
-// 'corvid::invocables::invocable_policy{16, 16, 1, 1, 0}.storage !=
-// corvid::invocables::storage_policy::inline_only ||
+// 'corvid::invocables::invocable_policy{16, 16, 1, 1, 0}.admits_dynamic() ||
 // implementation::is_inline_eligible(corvid::invocables::invocable_policy{16,
 // 16, 1, 1, 0})': the target is not eligible for an inline_only proxy's inline
 // buffer".
 TEST_CASE("Storage policies", "[proxy]") {
   // A buffer sized for `big_box` stores it inline, so moves relocate instead
-  // of stealing a heap pointer.
+  // of stealing a pointer to a dynamic block.
   static_assert(sizeof(big_box) <= policies::big_inline.inline_size);
   life_stats stats;
   if (true) {
@@ -2941,34 +2941,35 @@ TEST_CASE("Storage policies", "[proxy]") {
   }
   CHECK(stats.destroyed == stats.constructed);
 
-  // A heap_only proxy keeps even an inline-eligible target on the heap, so its
-  // address is stable and moves steal the pointer.
-  life_stats heap_stats;
+  // A dynamic_only proxy keeps even an inline-eligible target in dynamic
+  // storage, so its address is stable and moves steal the pointer.
+  life_stats dynamic_stats;
   if (true) {
-    auto p = make_proxy<lockbox, small_box, policies::heap_only>(heap_stats);
+    auto p =
+        make_proxy<lockbox, small_box, policies::dynamic_only>(dynamic_stats);
     CHECK(p.call<"add">(4) == 4);
     auto q = std::move(p);
-    CHECK(heap_stats.moves == 0);
-    CHECK(heap_stats.constructed == 1);
+    CHECK(dynamic_stats.moves == 0);
+    CHECK(dynamic_stats.constructed == 1);
 
-    // Converting to the default policy hands the heap target over intact,
+    // Converting to the default policy hands the dynamic target over intact,
     // even though it would fit the destination's buffer: the allocation is
     // already paid for, so it is never un-boxed.
     proxy<lockbox> r = std::move(q);
-    CHECK(heap_stats.moves == 0);
+    CHECK(dynamic_stats.moves == 0);
     CHECK(r.call<"gold">() == 4);
 
     // It is the block itself that travels: after a round trip through the
     // default policy, the target comes back out at the address it went in at.
-    auto owned = std::make_unique<small_box>(heap_stats);
+    auto owned = std::make_unique<small_box>(dynamic_stats);
     const auto* address = owned.get();
-    auto h = make_proxy<lockbox, policies::heap_only>(std::move(owned));
+    auto h = make_proxy<lockbox, policies::dynamic_only>(std::move(owned));
     proxy<lockbox> handed = std::move(h);
-    proxy<lockbox, policies::heap_only> back = std::move(handed);
-    CHECK(heap_stats.moves == 0);
+    proxy<lockbox, policies::dynamic_only> back = std::move(handed);
+    CHECK(dynamic_stats.moves == 0);
     CHECK(back.extract<small_box>().get() == address);
   }
-  CHECK(heap_stats.destroyed == heap_stats.constructed);
+  CHECK(dynamic_stats.destroyed == dynamic_stats.constructed);
 
   // An inline_only proxy accepts an eligible target; converting it into a
   // default-policy proxy of a base facade upcasts and relocates in one move.
@@ -2982,14 +2983,14 @@ TEST_CASE("Storage policies", "[proxy]") {
   }
   CHECK(inline_stats.destroyed == inline_stats.constructed);
 
-  // An inline target arriving at a heap_only proxy is boxed onto the heap
-  // (one move, upcasting in the same conversion); moves from then on are
-  // pointer steals.
+  // An inline target arriving at a dynamic_only proxy is boxed into dynamic
+  // storage (one move, upcasting in the same conversion); moves from then on
+  // are pointer steals.
   life_stats rebox_stats;
   if (true) {
     auto p = make_proxy<vault, small_box>(rebox_stats);
     CHECK(p.call<"add">(8) == 8);
-    proxy<lockbox, policies::heap_only> h = std::move(p);
+    proxy<lockbox, policies::dynamic_only> h = std::move(p);
     CHECK(!p); // NOLINT(bugprone-use-after-move): probing moved-from state.
     CHECK(rebox_stats.moves == 1);
     CHECK(rebox_stats.constructed == 2);
@@ -3002,9 +3003,9 @@ TEST_CASE("Storage policies", "[proxy]") {
   CHECK(rebox_stats.destroyed == rebox_stats.constructed);
 
   // Adoption accommodates per target, not per policy: from the same
-  // big-buffer source, an oversized inline target is boxed onto the
-  // destination's heap while a small one relocates into its buffer and
-  // stays inline.
+  // big-buffer source, an oversized inline target is boxed into the
+  // destination's dynamic storage while a small one relocates into its buffer
+  // and stays inline.
   life_stats shrink_stats;
   if (true) {
     auto p = make_proxy<lockbox, big_box, policies::big_inline>(shrink_stats);
@@ -3029,14 +3030,15 @@ TEST_CASE("Storage policies", "[proxy]") {
   }
   CHECK(fit_stats.destroyed == fit_stats.constructed);
 
-  // A heap target un-boxes into an inline_only proxy's buffer when it fits,
+  // A dynamic target un-boxes into an inline_only proxy's buffer when it fits,
   // and throws when it cannot, leaving the source intact. `can_adopt`
   // answers up front, so the throw is avoidable; only an inline_only
   // destination can ever refuse, and an empty source is always adoptable.
   life_stats unbox_stats;
   if (true) {
     using inline_proxy = proxy<lockbox, policies::inline_only>;
-    auto p = make_proxy<lockbox, small_box, policies::heap_only>(unbox_stats);
+    auto p =
+        make_proxy<lockbox, small_box, policies::dynamic_only>(unbox_stats);
     p.call<"add">(4);
     CHECK(inline_proxy::can_adopt(p));
     inline_proxy s = std::move(p);
@@ -3046,11 +3048,12 @@ TEST_CASE("Storage policies", "[proxy]") {
     CHECK(unbox_stats.moves == 2);
     CHECK(s2.call<"gold">() == 4);
 
-    auto big = make_proxy<lockbox, big_box, policies::heap_only>(unbox_stats);
+    auto big =
+        make_proxy<lockbox, big_box, policies::dynamic_only>(unbox_stats);
     big.call<"add">(6);
     CHECK(!inline_proxy::can_adopt(big));
     CHECK(proxy<lockbox>::can_adopt(big));
-    proxy<lockbox, policies::heap_only> no_target;
+    proxy<lockbox, policies::dynamic_only> no_target;
     CHECK(inline_proxy::can_adopt(no_target));
     CHECK_THROWS_AS(inline_proxy{std::move(big)}, std::length_error);
     REQUIRE(big); // NOLINT(bugprone-use-after-move): kept whole on failure.
@@ -3066,7 +3069,8 @@ TEST_CASE("Storage policies", "[proxy]") {
 
     // An accepted assignment transplants, replacing the destination's target
     // and leaving the source empty.
-    auto p2 = make_proxy<lockbox, small_box, policies::heap_only>(unbox_stats);
+    auto p2 =
+        make_proxy<lockbox, small_box, policies::dynamic_only>(unbox_stats);
     p2.call<"add">(9);
     s2 = std::move(p2);
     CHECK(!p2); // NOLINT(bugprone-use-after-move): emptied by the transplant.
@@ -3148,29 +3152,29 @@ TEST_CASE("Downcast lifetimes", "[proxy]") {
   }
   CHECK(stats.destroyed == stats.constructed);
 
-  // The heap target's allocation is handed through untouched.
-  life_stats heap_stats;
+  // The dynamic target's allocation is handed through untouched.
+  life_stats dynamic_stats;
   if (true) {
-    auto pv = make_proxy<vault, big_box>(heap_stats);
+    auto pv = make_proxy<vault, big_box>(dynamic_stats);
     pv.call<"add">(6);
     proxy<lockbox> pl = std::move(pv);
     auto back = std::move(pl).try_downcast<vault>();
     REQUIRE(back);
-    CHECK(heap_stats.moves == 0);
-    CHECK(heap_stats.constructed == 1);
+    CHECK(dynamic_stats.moves == 0);
+    CHECK(dynamic_stats.constructed == 1);
     CHECK(back.call<"gold">() == 6);
   }
-  CHECK(heap_stats.destroyed == heap_stats.constructed);
+  CHECK(dynamic_stats.destroyed == dynamic_stats.constructed);
 
   // Mode changes keep the birth memory usable: a mode-changing adoption
   // lands on the table's other-mode sibling, which carries its own mode's
-  // ancestry. Boxing into heap_only, then downcasting (a steal);
+  // ancestry. Boxing into dynamic_only, then downcasting (a steal);
   // un-boxing into inline_only, then downcasting (a relocation).
   life_stats rebox_stats;
   if (true) {
     auto pv = make_proxy<vault, small_box>(rebox_stats);
     pv.call<"add">(7);
-    proxy<lockbox, policies::heap_only> pl = std::move(pv);
+    proxy<lockbox, policies::dynamic_only> pl = std::move(pv);
     CHECK(rebox_stats.moves == 1);
     auto back = std::move(pl).try_downcast<vault>();
     REQUIRE(back);
@@ -3180,7 +3184,8 @@ TEST_CASE("Downcast lifetimes", "[proxy]") {
   CHECK(rebox_stats.destroyed == rebox_stats.constructed);
   life_stats unbox_stats;
   if (true) {
-    auto pv = make_proxy<vault, small_box, policies::heap_only>(unbox_stats);
+    auto pv =
+        make_proxy<vault, small_box, policies::dynamic_only>(unbox_stats);
     pv.call<"add">(9);
     proxy<lockbox, policies::inline_only> pl = std::move(pv);
     CHECK(unbox_stats.moves == 1);
@@ -3365,34 +3370,34 @@ TEST_CASE("Cloning", "[proxy]") {
   }
   CHECK(stats.destroyed == stats.constructed);
 
-  // Heap path: the clone allocates its own copy. Cloning is const-clean, so
+  // Dynamic path: the clone allocates its own copy. Cloning is const-clean, so
   // a const proxy clones too (into a mutable clone, like copying a const
   // value).
-  life_stats heap_stats;
+  life_stats dynamic_stats;
   if (true) {
-    const auto p = make_proxy<lockbox, big_coffer>(heap_stats);
+    const auto p = make_proxy<lockbox, big_coffer>(dynamic_stats);
     auto q = p.clone();
-    CHECK(heap_stats.copies == 1);
+    CHECK(dynamic_stats.copies == 1);
     CHECK(q.call<"add">(2) == 2);
     CHECK(p.call<"gold">() == 0);
   }
-  CHECK(heap_stats.destroyed == heap_stats.constructed);
+  CHECK(dynamic_stats.destroyed == dynamic_stats.constructed);
 }
 
 TEST_CASE("Over-aligned targets", "[proxy]") {
   // Alignment is enforced independently of size. Under the default
-  // `inline_align`, an over-aligned target goes to the heap even when the
-  // buffer is roomy enough; raising `inline_align` brings it inline.
-  life_stats heap_stats;
+  // `inline_align`, an over-aligned target goes to dynamic storage even when
+  // the buffer is roomy enough; raising `inline_align` brings it inline.
+  life_stats dynamic_stats;
   if (true) {
-    auto p = make_proxy<lockbox, ingot, policies::big_inline>(heap_stats);
+    auto p = make_proxy<lockbox, ingot, policies::big_inline>(dynamic_stats);
     p.call<"add">(7);
     auto q = std::move(p);
-    // A heap target moves by pointer, without relocating the ingot.
-    CHECK(heap_stats.moves == 0);
+    // A dynamic target moves by pointer, without relocating the ingot.
+    CHECK(dynamic_stats.moves == 0);
     CHECK(q.call<"gold">() == 7);
   }
-  CHECK(heap_stats.destroyed == heap_stats.constructed);
+  CHECK(dynamic_stats.destroyed == dynamic_stats.constructed);
 
   life_stats inline_stats;
   if (true) {
@@ -3404,15 +3409,15 @@ TEST_CASE("Over-aligned targets", "[proxy]") {
     CHECK(q.call<"gold">() == 8);
 
     // An inline_only destination cannot align it and refuses up front; the
-    // default policy boxes the inline arrival onto the heap.
+    // default policy boxes the inline arrival into dynamic storage.
     using inline_proxy = proxy<lockbox, policies::inline_only>;
     CHECK(!inline_proxy::can_adopt(q));
     proxy<lockbox> d = std::move(q);
     CHECK(inline_stats.moves == 2);
     CHECK(d.call<"gold">() == 8);
 
-    // Un-boxing a heap ingot into the inline_only buffer fails the same way,
-    // throwing and leaving the source whole.
+    // Un-boxing a dynamic ingot into the inline_only buffer fails the same
+    // way, throwing and leaving the source whole.
     CHECK(!inline_proxy::can_adopt(d));
     CHECK_THROWS_AS(inline_proxy{std::move(d)}, std::length_error);
     REQUIRE(d); // NOLINT(bugprone-use-after-move): kept whole on failure.
@@ -3423,7 +3428,7 @@ TEST_CASE("Over-aligned targets", "[proxy]") {
 
 TEST_CASE("Clone exception safety", "[proxy]") {
   // When the target's copy throws, `clone` propagates it, produces no clone,
-  // leaks nothing, and leaves the source untouched. The inline and heap
+  // leaks nothing, and leaves the source untouched. The inline and dynamic
   // paths each clean up their own half-built destination.
   life_stats stats;
   bool poison = false;
@@ -3440,8 +3445,8 @@ TEST_CASE("Clone exception safety", "[proxy]") {
     CHECK(p.call<"gold">() == 3);
     CHECK(stats.copies == 1);
 
-    auto h =
-        make_proxy<lockbox, cursed_coffer, policies::heap_only>(stats, poison);
+    auto h = make_proxy<lockbox, cursed_coffer, policies::dynamic_only>(stats,
+        poison);
     h.call<"add">(4);
     CHECK_THROWS_AS(h.clone(), std::runtime_error);
     CHECK(h.call<"gold">() == 4);
@@ -3478,8 +3483,8 @@ TEST_CASE("unique_ptr interop", "[proxy]") {
   life_stats inline_stats;
   if (true) {
     // Extraction verifies the type at runtime: the wrong type comes back
-    // null and leaves the proxy intact. An inline target moves onto the
-    // heap; an empty proxy has nothing to extract.
+    // null and leaves the proxy intact. An inline target moves into
+    // dynamic storage; an empty proxy has nothing to extract.
     auto p = make_proxy<lockbox, small_coffer>(inline_stats);
     p.call<"add">(3);
     CHECK(!p.extract<big_coffer>());
@@ -3717,19 +3722,19 @@ TEST_CASE("Shared ownership interop with std", "[proxy]") {
   CHECK(sg2.shots() == 0);
 
   // An owning proxy converts into shared ownership, consuming the source: a
-  // heap target keeps its allocation (the owning table's destroy slot
-  // becomes the control block's deleter), an inline target moves onto the
-  // heap first, and either can upcast on the way.
+  // dynamic target keeps its allocation (the owning table's destroy slot
+  // becomes the control block's deleter), an inline target moves into
+  // dynamic storage first, and either can upcast on the way.
   life_stats stats;
   std::shared_ptr<big_box> kept;
   if (true) {
-    auto heap_owner = make_proxy<vault, big_box>(stats);
-    heap_owner.call<"add">(4);
-    shared_proxy<lockbox> shared_heap{std::move(heap_owner)};
-    CHECK(!heap_owner); // NOLINT(bugprone-use-after-move): probing.
+    auto dynamic_owner = make_proxy<vault, big_box>(stats);
+    dynamic_owner.call<"add">(4);
+    shared_proxy<lockbox> shared_dynamic{std::move(dynamic_owner)};
+    CHECK(!dynamic_owner); // NOLINT(bugprone-use-after-move): probing.
     CHECK(stats.moves == 0);
-    CHECK(shared_heap.call<"gold">() == 4);
-    auto another = shared_heap;
+    CHECK(shared_dynamic.call<"gold">() == 4);
+    auto another = shared_dynamic;
     CHECK(stats.constructed == 1);
     CHECK(another.call<"gold">() == 4);
 
@@ -3742,7 +3747,7 @@ TEST_CASE("Shared ownership interop with std", "[proxy]") {
     // A target adopted from a proxy shares out the same way, and the typed
     // owner keeps it alive past the handles, destroyed once through the
     // control block.
-    kept = shared_heap.try_share<big_box>();
+    kept = shared_dynamic.try_share<big_box>();
     REQUIRE(kept);
   }
   CHECK(stats.destroyed == stats.constructed - 1);

@@ -1305,7 +1305,7 @@ TEST_CASE("WrapStdFunction", "[FixedFunction]") {
   // The analyzer loses the `std::function` heap payload (MSVC STL allocates
   // it through `operator new`, which it tracks; libc++ does not) and cannot
   // see it freed through the erased lifespan thunk, as in
-  // flexi_function_test's "Heap fallback".
+  // flexi_function_test's "Dynamic fallback".
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 

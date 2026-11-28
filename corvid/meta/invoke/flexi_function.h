@@ -78,8 +78,8 @@ using namespace invocables::implementation;
 // This is what lets siblings of different policies transplant a stored
 // callable between them.
 //
-// A stored callable lives either inline in the wrapper's buffer or on the
-// heap, owned by the pointer kept in that buffer. The `SourceStorage`
+// A stored callable lives either inline in the wrapper's buffer or in dynamic
+// storage, owned by the pointer kept in that buffer. The `SourceStorage`
 // parameter in each thunk selects how the `storage` is interpreted.
 //
 // The thunks see that storage only as the erased address a wrapper hands
@@ -154,8 +154,8 @@ struct flexi_thunks<Sig, ResultT(Args...)> {
   // This structure is the heart of what makes a `flexi_function` work. The
   // `invoke` is directly called by `operator()`, while `lifespan` handles all
   // the type-specific movement and destruction. The rest of the wrapper is
-  // just a buffer for the stored callable, or at least a pointer to it on the
-  // heap.
+  // just a buffer for the stored callable, or at least a pointer to it in
+  // dynamic storage.
   //
   // When the wrapper is empty, the `lifespan` is null and `invoke` holds the
   // wrapper's empty invoker.
@@ -168,9 +168,9 @@ struct flexi_thunks<Sig, ResultT(Args...)> {
   // on the characteristics of the receiving wrapper.
   //
   // The `policy` is the receiving wrapper's `invocable_policy`, whose storage
-  // members decide whether the callable lands inline or on the heap or at all.
-  // For a `heap_only` receiver, the policy's buffer numbers are not used. And
-  // `empty` is likewise unused, because it's baked into the type.
+  // members decide whether the callable lands inline or in dynamic storage or
+  // at all. For a `dynamic_only` receiver, the policy's buffer numbers are not
+  // used. And `empty` is likewise unused, because it's baked into the type.
   //
   // `dispatch` is the destination wrapper's thunk pair, which the `lifespan`
   // implementation writes on success, based on the mode the callable ends up
@@ -235,7 +235,7 @@ struct flexi_thunks<Sig, ResultT(Args...)> {
   // size: `sizeof(F)`, or 0 for an `storage_mode::direct` source.
   //
   // - When `from` is set and `dest` is null, it destroys the callable at
-  // `from` (freeing its heap block, if applicable).
+  // `from` (freeing its dynamic block, if applicable).
   //
   // - When `from` and `dest` are set, but `dest->to` is null, it is a probe
   // that returns the stored size when a relocation into `dest` would be
@@ -250,13 +250,12 @@ struct flexi_thunks<Sig, ResultT(Args...)> {
   // written on success.
   //
   // -- The route is `adoption_of`'s answer for the destination's policy: a
-  // heap block is handed over as is, or un-boxed into an `inline_only`
-  // buffer; an inline source moves into the destination's buffer when it
-  // fits, and is otherwise boxed onto the heap; a source that can go nowhere
+  // dynamic block is handed over as is, or un-boxed into an `inline_only`
+  // buffer; an inline source moves into the destination's buffer when it fits,
+  // and is otherwise boxed into dynamic storage; a source that can go nowhere
   // is refused with `refusal`, leaving both sides intact. Boxing is the one
-  // step that can throw (the allocation; the move into the block cannot,
-  // since an inline source is nothrow-move), and a throw leaves both sides
-  // intact.
+  // step that can throw (the allocation; the move into the block cannot, since
+  // an inline source is nothrow-move), and a throw leaves both sides intact.
   //
   // -- On success, the destination's thunk pair is written for the mode the
   // callable landed in. The source's own pair is the caller's
@@ -328,7 +327,7 @@ struct flexi_thunks<Sig, ResultT(Args...)> {
   // The pair for a callable of type `F` stored under `SourceStorage`.
   //
   // A function rather than a variable template, so that the static analyzer
-  // can see the thunk addresses flow into the pair, and follow the heap
+  // can see the thunk addresses flow into the pair, and follow the dynamic
   // block's deletion through the erased lifespan call.
   template<class F, storage_mode SourceStorage>
   static consteval thunk_pair dispatch_for() noexcept {
@@ -340,7 +339,7 @@ private:
   //
   // The storage arrives erased, and this is where the type comes back, as
   // early as the thunk can know it. An inline callable is constructed in the
-  // buffer itself, so `storage` points at it directly. A heap callable is
+  // buffer itself, so `storage` points at it directly. A dynamic callable is
   // instead reached through the pointer the storage holds (see
   // `storage_area`), hence the extra dereference.
   template<class F, storage_mode SourceStorage>
@@ -351,7 +350,7 @@ private:
       return static_cast<F*>(storage);
   }
 
-  // Store the heap block at `block` into `dest`'s pointer slot, and point
+  // Store the dynamic block at `block` into `dest`'s pointer slot, and point
   // `dest`'s slots at the dynamic thunks.
   //
   // The one place a block's address is erased into the storage.
@@ -364,7 +363,8 @@ private:
     *dest->dispatch = dispatch_for<F, storage_mode::dynamic>();
   }
 
-  // Hand the heap block at `f` over to `dest`, which admits heap storage.
+  // Hand the dynamic block at `f` over to `dest`, which admits dynamic
+  // storage.
   //
   // The allocation is already paid for, so un-boxing would cost a move for
   // nothing.
@@ -392,7 +392,7 @@ private:
     return sizeof(F);
   }
 
-  // Box the inline callable at `f` onto the heap and store the block in
+  // Box the inline callable at `f` into dynamic storage and store the block in
   // `dest`.
   //
   // Only an inline source ever moves to dynamic; a dynamic block is handed
@@ -407,11 +407,11 @@ private:
     return sizeof(F);
   }
 
-  // Destroy the stored callable, freeing its heap block when dynamic.
+  // Destroy the stored callable, freeing its block when dynamic.
   template<class F, storage_mode SourceStorage>
   static size_t do_destroy(F* f) noexcept {
     if constexpr (SourceStorage == storage_mode::dynamic)
-      implementation::destroy_heap(f);
+      implementation::destroy_dynamic(f);
     else
       implementation::destroy_inline(f);
     return sizeof(F);
@@ -432,16 +432,16 @@ private:
 // freely assigned, as long as the destination can accommodate the stored
 // callable.
 //
-// - The wrapper can be configured to avoid using the heap, or to always use
-// the heap, or to use the heap only when necessary. If the source already
-// stores the callable on the heap and the target allows heap storage, then
-// only pointer ownership is moved.
+// - The wrapper can be configured to avoid using dynamic storage, or to always
+// use dynamic storage, or to use dynamic storage only when necessary. If the
+// source already stores the callable in dynamic storage and the target allows
+// dynamic storage, then only pointer ownership is moved.
 //
 // - The size of the inline buffer can be configured, along with its alignment
-// requirements. When a specialization is allowed to use either inline or heap,
-// the inline buffer acts as a small-buffer optimization. When heap-only, these
-// configuration values are ignored, and the wrapper is always sized for the
-// `thunk_pair` and the pointer to the heap storage.
+// requirements. When a specialization is allowed to use either inline or
+// dynamic storage, the inline buffer acts as a small-buffer optimization. When
+// dynamic-only, these configuration values are ignored, and the wrapper is
+// always sized for the `thunk_pair` and the pointer to its dynamic block.
 //
 // - The default behavior of an empty wrapper when invoked is to throw
 // `std::bad_function_call`, just like `std::function` does. But it can also
@@ -525,7 +525,7 @@ class flexi_function<Sig, Policy, ResultT(Args...)> {
   requires std::same_as<FunctionT, signature_function_t<S>>
   friend class flexi_function;
 
-  // Actual buffer geometry: a `heap_only` instance keeps just the pointer,
+  // Actual buffer geometry: a `dynamic_only` instance keeps just the pointer,
   // and an empty `inline_only` buffer, which serves only `direct` targets,
   // is `empty_t`, so that `CORVID_NO_UNIQUE_ADDRESS` can hide it.
   static constexpr size_t buf_size = Policy.buffer_size();
@@ -537,7 +537,7 @@ class flexi_function<Sig, Policy, ResultT(Args...)> {
 public:
   static constexpr invocable_policy policy = Policy;
 
-  // Inline storage capacity in bytes, 0 for a `heap_only` policy.
+  // Inline storage capacity in bytes, 0 for a `dynamic_only` policy.
   static constexpr size_t inline_size =
       Policy.admits_inline() ? Policy.inline_size : 0;
 
@@ -554,14 +554,14 @@ public:
   // `noexcept` signature, without throwing).
   //
   // Intentionally implicit. The callable is consumed (moved, or copied when
-  // that is trivial, see `Consumable`) into internal storage, or onto the heap
-  // when the policy sends it there.
+  // that is trivial, see `Consumable`) into internal storage, or into dynamic
+  // storage when the policy sends it there.
   //
-  // The inline path can't throw, but the heap path can throw on allocation,
+  // The inline path can't throw, but the dynamic path can throw on allocation,
   // and so can the move itself (which is precisely why a callable whose move
-  // constructor may throw is heap-bound). A throw leaves this instance empty.
-  // An `storage_mode::direct` callable takes neither path: nothing is
-  // stored, under any policy.
+  // constructor may throw is bound for dynamic storage). A throw leaves this
+  // instance empty. An `storage_mode::direct` callable takes neither path:
+  // nothing is stored, under any policy.
   //
   // The std polymorphic function wrappers are deliberately excluded
   // here; wrapping one takes the explicit constructor below.
@@ -580,7 +580,7 @@ public:
   //
   // Besides providing compatibility (at a cost), this is the escape hatch for
   // a payload too large for an `inline_only` buffer, in which the wrapper
-  // keeps the oversized callable on its own heap allocation, and only its
+  // keeps the oversized callable in its own dynamic allocation, and only its
   // small shell must fit inline. The costs are why the wrap is explicit: every
   // call double-indirects, and the shell may allocate dynamically, which is an
   // exception to the zero-allocation guarantee under `inline_only`.
@@ -603,8 +603,8 @@ public:
   // Converting move constructor from a same-signature sibling of another
   // policy, transplanting the stored callable rather than nesting the wrapper.
   //
-  // The callable lands inline when it fits this buffer and on the heap when
-  // this policy admits one. A callable that can do neither throws
+  // The callable lands inline when it fits this buffer and in dynamic storage
+  // when this policy admits it. A callable that can do neither throws
   // `std::length_error`, leaving the source intact, and a boxing
   // allocation can throw `std::bad_alloc` likewise. Neither throw is reachable
   // when every callable the source policy admits is guaranteed a home here,
@@ -744,7 +744,7 @@ public:
     return dispatch_.lifespan ? dispatch_.lifespan(nullptr, nullptr) : 0;
   }
 
-  // Capacity of the inline storage in bytes, 0 for a `heap_only` policy.
+  // Capacity of the inline storage in bytes, 0 for a `dynamic_only` policy.
   [[nodiscard]] size_t capacity() const noexcept { return inline_size; }
 
   // `can_adopt` is whether this `flexi_function` type can accommodate
@@ -754,13 +754,13 @@ public:
   // Static, because the answer is a property of this wrapper type against
   // the source's runtime callable. It works before any destination instance
   // exists, and is equally callable through one. Only an `inline_only`
-  // destination can ever answer no (everything else has the heap to fall
-  // back on), and an empty source is always adoptable, to empty. It does
+  // destination can ever answer no (everything else has dynamic storage to
+  // fall back on), and an empty source is always adoptable, to empty. It does
   // not promise the allocation a boxing adoption may need.
   template<invocable_policy P>
   [[nodiscard]] static bool
   can_adopt(const flexi_function<Sig, P>& source) noexcept {
-    if constexpr (Policy.admits_heap()) {
+    if constexpr (Policy.admits_dynamic()) {
       return true;
     } else {
       if (!source.dispatch_.lifespan) return true;
@@ -822,7 +822,7 @@ private:
         "at compile time (a direct call, nothing stored), or runtime_fn{p} to "
         "store the pointer and call through it");
     static_assert(
-        Policy.admits_heap() || implementation::is_direct_eligible<FD>() ||
+        Policy.admits_dynamic() || implementation::is_direct_eligible<FD>() ||
             implementation::is_inline_eligible<FD>(Policy),
         "flexi_function: the callable is not eligible for an inline_only "
         "instance's inline buffer: too large, over-aligned, or its move "

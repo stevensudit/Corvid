@@ -42,7 +42,7 @@ constexpr std::string_view GetSecondString() {
 
 template<meta::fixed_string W>
 constexpr cstring_view GetFixedCString() {
-  return W.cview();
+  return W.c_view();
 }
 
 consteval auto test_ceval() { return GetFixedString<"abc">(); }
