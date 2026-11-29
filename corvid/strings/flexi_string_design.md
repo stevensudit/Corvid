@@ -284,6 +284,7 @@ The rule for both families: **without a borrow wrapper, the string owns.** The e
 | `readonly_string ro{borrow_unchecked(x)}` or `ro = borrow_unchecked(x)`                                     | Unchecked                                    |
 | `readonly_string ro{x}` for any non-family type convertible to `std::string_view`, including `cstring_view` | Deep copy; Owned or Inline                   |
 | `readonly_string ro{p}` for a character pointer                                                             | Deep copy; **explicit**                      |
+| `readonly_string ro(n, ch)` and `std::string`'s other constructors (see the notes)                          | Deep copy; not explicit                      |
 | `readonly_string ro{fs}`                                                                                    | Deep copy, always                            |
 | `readonly_string ro{std::move(fs)}`                                                                         | Move rules from section 6; `fs` is left null |
 | `readonly_string ro{other_ro}`                                                                              | Copy rules from section 6                    |
@@ -292,11 +293,12 @@ The rule for both families: **without a borrow wrapper, the string owns.** The e
 
 The read-only family is deliberately stricter than `std::string`:
 
-- **Every deep-copying constructor is explicit**, including the one from a raw character pointer. `readonly_string ro = "abc";` does not compile; write `"abc"_rs`. Someone holding only a `char*` who wants anything other than a copy passes it to a borrow wrapper, which says what they want.
+- **Every deep-copying constructor from a single pointer, view or string of another type is explicit**, including the one from a raw character pointer. `readonly_string ro = "abc";` does not compile; write `"abc"_rs`. Someone holding only a `char*` who wants anything other than a copy passes it to a borrow wrapper, which says what they want.
 - **Assignment from a view, a `std::string`, a character pointer or an FS lvalue does not compile.** Write `ro = readonly_string{sv};` or `ro.assign(sv);`. The first moves a temporary in, so a short value may land inline. The second follows the copy-assignment rules of section 6. Assignment compiles from another `readonly_string`, from an FS rvalue, from a borrow wrapper, and from `nullptr`.
 
 Notes:
 
+- **`std::string`'s other constructors are all provided, and are not explicit.** They take a count and a character, a pair of iterators, an initializer list, a pointer and a length, part of a string or view, or `std::from_range`. Each has a matching `assign` overload and builds the value that overload would assign. They have no borrowing alternative, and their braces show at the call site that a string is being built, so `readonly_string ro = {'a', 'b'};`, `return {p, n};` and `ro = {p, n};` all compile. The last one builds a temporary and moves it in.
 - **Construction from `std::string_view` must own.** A plain view has no terminator, and a `readonly_string` must provide `c_str()`, so there is nothing to borrow.
 - **Construction from `cstring_view` also owns.** It could be borrowed, but "no wrapper means own" still applies, so you have to use a borrow wrapper to avoid a deep copy.
 - **Constant evaluation.** Constructors behave at compile time as they do at runtime. Without a borrow wrapper, they own. A `constexpr` function that builds, copies and returns strings therefore gives the same values in both.
@@ -364,7 +366,7 @@ Every constructor and assignment from a non-family type calls `is_null_string` o
 
 - **Searching and comparison delegate to `std::basic_string_view`.** Replicate the `std::string` overload set exactly, including the templated overloads for types convertible to `string_view` and their constraints, so overload resolution matches `std::string`.
 - **Comparison operators** follow the `string_view_wrapper` pattern: `operator==` and `operator<=>` are hidden friend templates whose right-hand side is any type convertible to the view, and each compares the two views. Mixed comparisons among FS, RS, `std::string`, views and literals then resolve without ambiguity, and so do comparisons between two family types.
-- **A null right-hand side is not converted.** The operators pass the right-hand side through `is_null_string` first, and compare against an empty view when it reports null. A null `const char*` is therefore safe to compare with, and it equals a null or an empty string. Comparison with `nullptr` itself does not compile. `s == nullptr` would have to be true for an empty string that is not null, which blurs the very distinction that the null state exists to keep. `null()` asks that question. `string_view_wrapper` gets the same change.
+- **A null right-hand side is not converted.** The operators pass the right-hand side through `is_null_string` first, and compare against an empty view when it reports null. A null `const char*` is therefore safe to compare with, and it equals a null or an empty string. Comparison with `nullptr` itself does not compile. `s == nullptr` would have to be true for an empty string that is not null, which blurs the very distinction that the null state exists to keep. `null()` asks that question. `string_view_wrapper` passes its right-hand side through `is_null_string` in the same way, but it keeps its comparison with `nullptr`. That comparison compiles through the wrapper's implicit constructor from `nullptr`, and it is true for any empty view, null or not.
 - **`operator==` checks identity first.** If the pointers and sizes match, the strings are equal without comparing characters. Borrowed buffers make this relatively common for `readonly_string`.
 - **`view()`** returns `std::basic_string_view`. **`c_view()`** returns `cstring_view`. `fixed_string::c_view()` has the same name, echoing `c_str()`.
 - The conversion to `std::basic_string_view` is implicit. The conversion to `cstring_view` is explicit.

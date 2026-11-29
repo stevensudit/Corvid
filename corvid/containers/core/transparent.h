@@ -42,14 +42,18 @@ namespace corvid { inline namespace containers {
 
 #pragma region transparent less
 
-struct transparent_less_stringlike {
+template<CharType CharT>
+struct basic_transparent_less {
   using is_transparent = void;
+  using view_t = std::basic_string_view<CharT>;
 
   template<typename T, typename V>
   constexpr bool operator()(const T& l, const V& r) const {
-    return std::string_view{l} < std::string_view{r};
+    return view_t{l} < view_t{r};
   }
 };
+
+using transparent_less_stringlike = basic_transparent_less<char>;
 
 #pragma endregion
 #pragma region transparent hash

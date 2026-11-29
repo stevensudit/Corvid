@@ -101,6 +101,22 @@ TEST_CASE("General", "[TransparentTest]") {
     CHECK(tss.contains(ks));
     CHECK(tss.contains(ksv));
   }
+  // Other character types.
+  if (true) {
+    using less_t = basic_transparent_less<char16_t>;
+    std::map<std::u16string, int, less_t> tm;
+    tm[u"key"s] = 42;
+    tm[u"apple"s] = 7;
+    CHECK(tm.begin()->second == 7);
+    CHECK(find_opt(tm, u"key"sv).value_or(-1) == 42);
+    CHECK(find_opt(tm, u"pear"sv).value_or(-1) == -1);
+
+    using hash_equal_t = basic_transparent_hash_equal<char32_t>;
+    std::unordered_set<std::u32string, hash_equal_t, hash_equal_t> tss;
+    tss.insert(U"key"s);
+    CHECK(tss.contains(U"key"sv));
+    CHECK_FALSE(tss.contains(U"pear"sv));
+  }
 }
 
 #pragma endregion
