@@ -70,6 +70,18 @@ CompileFlags:
   Add: [-I@PROJECT_ROOT_DIR@, -I@CMAKE_SOURCE_DIR@, -I@catch2_SOURCE_DIR@/src, -I@catch2_BINARY_DIR@/generated-includes]
 
 ---
+# "allocation_counter.h" replaces `operator new[]` and `operator delete[]`.
+# clang-tidy compares its parameter names with the standard library's and
+# reports the difference at the declaration in <new>, where no NOLINT comment
+# can reach it. The command-line run never shows it, because that location is
+# in a system header.
+If:
+  PathMatch: [tests/allocation_counter\.h]
+Diagnostics:
+  ClangTidy:
+    Remove: [readability-inconsistent-declaration-parameter-name]
+
+---
 Diagnostics:
   UnusedIncludes: None
   MissingIncludes: None
