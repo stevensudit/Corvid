@@ -43,6 +43,7 @@
 #include "corvid/containers/core/opt_find.h"
 #include "corvid/containers/core/transparent.h"
 #include "corvid/containers/utils/interval.h"
+#include "corvid/strings/flexi_string.h"
 #include "catch2_main.h"
 #include "string_test_helpers.h"
 
@@ -69,14 +70,21 @@ using namespace corvid::tests;
 // These tests construct with braces or parentheses and never with `=`, and
 // they assign only from another string of the same type, because that is all
 // the read-only family allows.
-#define READABLE_STRINGS std::string, std::u16string, std::u32string
+#define READABLE_STRINGS                                                      \
+  std::string, std::u16string, std::u32string, basic_flexi_string<char>,      \
+      basic_flexi_string<char16_t>, basic_flexi_string<char32_t>,             \
+      basic_flexi_string<const char>, basic_flexi_string<const char16_t>,     \
+      basic_flexi_string<const char32_t>
 
 // The strings that also take the tests of members that edit in place.
-#define MUTABLE_STRINGS std::string, std::u16string, std::u32string
+#define MUTABLE_STRINGS                                                       \
+  std::string, std::u16string, std::u32string, basic_flexi_string<char>,      \
+      basic_flexi_string<char16_t>, basic_flexi_string<char32_t>
 
 // The subsets with a `char` character type, for streams and `std::format`.
-#define NARROW_READABLE_STRINGS std::string
-#define NARROW_MUTABLE_STRINGS std::string
+#define NARROW_READABLE_STRINGS                                               \
+  std::string, basic_flexi_string<char>, basic_flexi_string<const char>
+#define NARROW_MUTABLE_STRINGS std::string, basic_flexi_string<char>
 
 #pragma endregion
 #pragma region Helpers
@@ -138,6 +146,16 @@ template<typename S>
 
 // NOLINTBEGIN(readability-function-cognitive-complexity)
 // NOLINTBEGIN(readability-function-size)
+
+// The suite calls every member in every form on purpose, including the forms
+// that these checks would have a caller avoid.
+//
+// NOLINTBEGIN(readability-string-compare, readability-redundant-string-cstr)
+// NOLINTBEGIN(performance-unnecessary-copy-initialization)
+// NOLINTBEGIN(performance-inefficient-string-concatenation)
+// NOLINTBEGIN(performance-inefficient-vector-operation)
+// NOLINTBEGIN(bugprone-string-constructor)
+// NOLINTBEGIN(bugprone-suspicious-stringview-data-usage)
 
 #pragma region Type properties
 
@@ -1682,5 +1700,11 @@ TEMPLATE_TEST_CASE("Stream extraction", "[FlexiStringSharedTest]",
 
 #pragma endregion
 
+// NOLINTEND(bugprone-suspicious-stringview-data-usage)
+// NOLINTEND(bugprone-string-constructor)
+// NOLINTEND(performance-inefficient-vector-operation)
+// NOLINTEND(performance-inefficient-string-concatenation)
+// NOLINTEND(performance-unnecessary-copy-initialization)
+// NOLINTEND(readability-string-compare, readability-redundant-string-cstr)
 // NOLINTEND(readability-function-size)
 // NOLINTEND(readability-function-cognitive-complexity)
