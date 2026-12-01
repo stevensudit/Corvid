@@ -36,7 +36,7 @@ namespace corvid::strings { inline namespace justification {
 #pragma region Justify
 
 // Return `s` left-justified in a field of `width`, Python `ljust`-style.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto ljust(const S& s, size_t width,
     char_type_of_t<S> fill = char_type_of_t<S>{' '}) {
   using C = char_type_of_t<S>;
@@ -50,7 +50,7 @@ template<StringViewLike S>
 }
 
 // Return `s` right-justified in a field of `width`, Python `rjust`-style.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto rjust(const S& s, size_t width,
     char_type_of_t<S> fill = char_type_of_t<S>{' '}) {
   using C = char_type_of_t<S>;
@@ -69,7 +69,7 @@ template<StringViewLike S>
 // `std::format`'s `^` alignment and this library's `calc_padding`. Python's
 // `center` instead picks the side from the parities of the width and margin,
 // so `center("ab", 5)` is " ab  " here but "  ab " in Python.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto center(const S& s, size_t width,
     char_type_of_t<S> fill = char_type_of_t<S>{' '}) {
   using C = char_type_of_t<S>;
@@ -88,7 +88,7 @@ template<StringViewLike S>
 //
 // A leading '+' or '-' stays in front and the zeros go after it. There is no
 // fill parameter; use `rjust` for arbitrary fill.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto zfill(const S& s, size_t width) {
   using C = char_type_of_t<S>;
   const auto sv = as_view(s);

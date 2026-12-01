@@ -193,7 +193,7 @@ template<CharType CharT>
 //
 // For exact-case matching, use `fnmatchcase`. Both arguments must be
 // string-like with the same code-unit type.
-template<StringViewLike N, StringViewLike P>
+template<AnyStringLike N, AnyStringLike P>
 requires std::same_as<char_type_of_t<N>, char_type_of_t<P>>
 [[nodiscard]] constexpr bool
 fnmatch(const N& name, const P& pattern) noexcept {
@@ -201,7 +201,7 @@ fnmatch(const N& name, const P& pattern) noexcept {
 }
 
 // Match `name` against shell wildcard `pattern`, case-sensitively.
-template<StringViewLike N, StringViewLike P>
+template<AnyStringLike N, AnyStringLike P>
 requires std::same_as<char_type_of_t<N>, char_type_of_t<P>>
 [[nodiscard]] constexpr bool
 fnmatchcase(const N& name, const P& pattern) noexcept {
@@ -218,7 +218,7 @@ fnmatchcase(const N& name, const P& pattern) noexcept {
 // range adaptors and evaluates on demand. It holds a view of `pattern`,
 // which must outlive it, and borrows `names` unless an rvalue container is
 // moved in. Collect with `std::ranges::to` when an owning result is wanted.
-template<std::ranges::viewable_range R, StringViewLike P>
+template<std::ranges::viewable_range R, AnyStringLike P>
 [[nodiscard]] constexpr auto filter(R&& names, const P& pattern) {
   return std::forward<R>(names) |
          std::views::filter([pattern = as_view(pattern)](const auto& name) {
@@ -228,7 +228,7 @@ template<std::ranges::viewable_range R, StringViewLike P>
 
 // Return a lazy view of the elements of `names` that do not match `pattern`:
 // the complement of `filter`, with the same lifetime rules.
-template<std::ranges::viewable_range R, StringViewLike P>
+template<std::ranges::viewable_range R, AnyStringLike P>
 [[nodiscard]] constexpr auto filterfalse(R&& names, const P& pattern) {
   return std::forward<R>(names) |
          std::views::filter([pattern = as_view(pattern)](const auto& name) {

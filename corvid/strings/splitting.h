@@ -83,7 +83,7 @@ more_pieces(R& part, std::basic_string_view<CharT>& whole,
 // Does not omit empty parts. The vector element type `R` effectively defaults
 // to a `std::basic_string_view` of `whole`'s own code unit; specify `R` as an
 // owning string type (e.g. `std::string`) to make deep copies.
-template<typename R = void, StringViewLike S>
+template<typename R = void, AnyStringLike S>
 [[nodiscard]] constexpr auto
 split(const S& whole_in, basic_delim<char_type_of_t<S>> d = {}) {
   using C = char_type_of_t<S>;
@@ -126,7 +126,7 @@ template<typename R = void, CharType CharT>
 // The vector element type `R` effectively defaults to a
 // `std::basic_string_view` of `whole`'s own code unit; specify `R` as an
 // owning string type (e.g. `std::string`) to make deep copies.
-template<typename R = void, StringViewLike S>
+template<typename R = void, AnyStringLike S>
 [[nodiscard]] constexpr auto
 split_n(const S& whole_in, size_t n, basic_delim<char_type_of_t<S>> d = {}) {
   using C = char_type_of_t<S>;
@@ -211,7 +211,7 @@ rmore_pieces(R& part, std::basic_string_view<CharT>& whole,
 // order, empty parts included. The vector element type `R` effectively
 // defaults to a `std::basic_string_view` of `whole`'s own code unit; specify
 // `R` as an owning string type (e.g. `std::string`) to make deep copies.
-template<typename R = void, StringViewLike S>
+template<typename R = void, AnyStringLike S>
 [[nodiscard]] constexpr auto
 rsplit(const S& whole_in, basic_delim<char_type_of_t<S>> d = {}) {
   using C = char_type_of_t<S>;
@@ -255,7 +255,7 @@ template<typename R = void, CharType CharT>
 // The vector element type `R` effectively defaults to a
 // `std::basic_string_view` of `whole`'s own code unit; specify `R` as an
 // owning string type (e.g. `std::string`) to make deep copies.
-template<typename R = void, StringViewLike S>
+template<typename R = void, AnyStringLike S>
 [[nodiscard]] constexpr auto
 rsplit_n(const S& whole_in, size_t n, basic_delim<char_type_of_t<S>> d = {}) {
   using C = char_type_of_t<S>;
@@ -549,7 +549,7 @@ more_lines(R& line, std::basic_string_view<CharT>& whole,
 // type `R` effectively defaults to a `std::basic_string_view` of `whole`'s own
 // code unit; specify `R` as an owning string type (e.g. `std::string`) to make
 // deep copies.
-template<typename R = void, StringViewLike S>
+template<typename R = void, AnyStringLike S>
 [[nodiscard]] constexpr auto
 split_lines(const S& whole_in, line_ends ends = line_ends::discard) {
   using C = char_type_of_t<S>;

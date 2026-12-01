@@ -33,7 +33,7 @@ namespace corvid::strings { inline namespace building {
 // `std::string_view`, or a single `char`. Other integrals are excluded so
 // that an `int` is never silently appended as a character.
 template<typename T>
-concept Concatenable = StringViewConvertible<T> || Char<T>;
+concept Concatenable = AnyStringLike<T> || CharType<T>;
 
 // Append each of `parts`, in order, to `target`, returning it.
 constexpr auto&

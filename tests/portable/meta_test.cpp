@@ -593,18 +593,18 @@ TEST_CASE("TypeName", "[MetaTest]") {
 }
 
 #pragma endregion
-#pragma region StringViewConvertible
+#pragma region AnyStringLike
 
-TEST_CASE("StringViewConvertible", "[MetaTest]") {
-  // StringViewConvertible concept (replaces is_string_view_convertible_v)
-  CHECK(StringViewConvertible<std::string_view>);
-  CHECK(StringViewConvertible<std::string>);
-  CHECK(StringViewConvertible<char*>);
-  CHECK(StringViewConvertible<char[]>);
-  CHECK_FALSE(StringViewConvertible<int>);
-  CHECK_FALSE(StringViewConvertible<std::nullptr_t>);
-  CHECK(StringViewConvertible<std::string&>);
-  CHECK((StringViewConvertible<std::string&&>));
+TEST_CASE("AnyStringLike", "[MetaTest]") {
+  // AnyStringLike concept (replaces is_string_view_convertible_v)
+  CHECK(AnyStringLike<std::string_view>);
+  CHECK(AnyStringLike<std::string>);
+  CHECK(AnyStringLike<char*>);
+  CHECK(AnyStringLike<char[]>);
+  CHECK_FALSE(AnyStringLike<int>);
+  CHECK_FALSE(AnyStringLike<std::nullptr_t>);
+  CHECK(AnyStringLike<std::string&>);
+  CHECK((AnyStringLike<std::string&&>));
 
   // Range concept (replaces can_ranged_for_v)
   CHECK_FALSE(Range<int>);
@@ -617,10 +617,10 @@ TEST_CASE("StringViewConvertible", "[MetaTest]") {
   // Container concept (replaces is_container_v)
   CHECK_FALSE(Container<int>);
   CHECK(Container<std::vector<int>>);
-  CHECK_FALSE(Container<std::string>); // Excluded (StringViewConvertible)
+  CHECK_FALSE(Container<std::string>); // Excluded (AnyStringLike)
   CHECK((Container<std::array<int, 2>>));
   CHECK(Container<int[4]>);
-  CHECK_FALSE(Container<char[4]>); // Excluded (StringViewConvertible)
+  CHECK_FALSE(Container<char[4]>); // Excluded (AnyStringLike)
   CHECK_FALSE(Container<char*>);
 }
 

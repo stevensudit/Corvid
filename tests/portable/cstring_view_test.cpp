@@ -456,7 +456,7 @@ TEST_CASE("Cast", "[CStringViewTest]") {
 
   // It's not a std::string_view but can be converted to one.
   CHECK_FALSE((std::is_same_v<cstring_view, std::string_view>));
-  CHECK(StringViewConvertible<cstring_view>);
+  CHECK(AnyStringLike<cstring_view>);
 
   auto csv = "abc"_csv;
   std::string_view sv = csv;

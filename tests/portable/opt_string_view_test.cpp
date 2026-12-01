@@ -440,7 +440,7 @@ TEST_CASE("Cast", "[OptStringViewTest]") {
 
   // It's not a std::string_view but can be converted to one.
   CHECK_FALSE((std::is_same_v<opt_string_view, std::string_view>));
-  CHECK(StringViewConvertible<opt_string_view>);
+  CHECK(AnyStringLike<opt_string_view>);
 
   auto osv = "abc"_optsv;
 

@@ -98,7 +98,7 @@ input for further analysis, not a commitment to build any particular item.
   [cases.h](cases.h) has the per-character predicates and upper/lower
   conversion only. All are trivial in the established ASCII-only style. A
   per-character `is_space` is itself missing. DONE: per-character `is_space`
-  (the six ASCII whitespace characters), `StringViewLike` overloads of all
+  (the six ASCII whitespace characters), `AnyStringLike` overloads of all
   seven predicates (true when non-empty and every code unit passes; ruling:
   unlike Python `islower` / `isupper`, uncased characters are not ignored).
   The Python ignore-uncased rule is also available by name:

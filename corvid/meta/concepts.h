@@ -186,21 +186,48 @@ concept CharArray =
     SameAs<char, std::remove_extent_t<std::remove_cvref_t<T>>>;
 
 #pragma endregion
+#pragma region String-like
+
+// `T` must be implicitly convertible to a `std::basic_string_view<C>`.
+template<typename T, typename C>
+concept BasicStringLike =
+    CharType<C> && std::is_convertible_v<T, std::basic_string_view<C>>;
+
+// `T` must be implicitly convertible to a `std::string_view`.
+template<typename T>
+concept StringLike = BasicStringLike<T, char>;
+
+// `T` must be implicitly convertible to a string view of any
+// supported code-unit type.
+template<typename T>
+concept AnyStringLike =
+    BasicStringLike<T, char> || BasicStringLike<T, char8_t> ||
+    BasicStringLike<T, char16_t> || BasicStringLike<T, char32_t> ||
+    BasicStringLike<T, wchar_t>;
+
+#pragma endregion
 #pragma region String views
 
-// `T` must be implicitly convertible to `std::basic_string_view<C>`.
+// `T` must be implicitly convertible to `std::basic_string_view<C>` without
+// being a pointer to `C`. This is what `std::basic_string` asks of the sources
+// its templates accept.
 template<typename T, typename C>
-concept BasicStringViewConvertible =
-    std::is_convertible_v<T, std::basic_string_view<C>>;
+concept BasicStringViewLike =
+    AnyStringLike<T> && (!std::convertible_to<const T&, const C*>);
 
-// `T` must be implicitly convertible to `std::string_view`.
+// `T` must be implicitly convertible to `std::basic_string_view<char>` without
+// being a pointer to `char`.
 template<typename T>
-concept StringViewConvertible = BasicStringViewConvertible<T, char>;
+concept StringViewLike = BasicStringViewLike<T, char>;
 
-// `T` must be convertible to some `std::basic_string_view`, of any code-unit
-// type; `char_type_of_t<T>` names that type.
-template<typename T>
-concept StringViewLike = !std::is_void_v<char_type_of_t<T>>;
+// `T` must be one of the iterator types of a string over `CharT`.
+//
+// The iterators are pointers, and a parameter declared as one would also
+// accept a literal 0, which would make `erase(0, 0)` ambiguous. A parameter
+// constrained by this concept does not.
+template<typename T, typename CharT>
+concept StringIterator =
+    std::is_pointer_v<T> && std::convertible_to<T, const CharT*>;
 
 #pragma endregion
 #pragma region Pointers
@@ -293,7 +320,7 @@ concept SameElement = std::same_as<element_of_t<A>, element_of_t<B>>;
 template<typename T>
 concept OptionalLike =
     is_specialization_of_v<std::remove_cvref_t<T>, std::optional> ||
-    (Dereferenceable<T> && (!ScopedEnum<T>) && (!StringViewConvertible<T>) &&
+    (Dereferenceable<T> && (!ScopedEnum<T>) && (!AnyStringLike<T>) &&
         (!Range<T>));
 
 #pragma endregion
@@ -344,18 +371,18 @@ concept ConstStringViewSpan = Span<T, const std::string_view>;
 template<typename T>
 concept InitializerList = is_initializer_list_v<T>;
 
-// `T` must be a `std::span` of something StringViewConvertible.
+// `T` must be a `std::span` of something `AnyStringLike`.
 template<typename T>
-concept StringViewConvertibleSpan =
-    is_span_v<T> && StringViewConvertible<typename T::element_type>;
+concept AnyStringSpanLike =
+    is_span_v<T> && AnyStringLike<typename T::element_type>;
 
 #pragma endregion
 #pragma region Containers
 
 // `T` must be a container, which excludes strings and pairs. Strings of any
-// code unit are excluded via `StringViewLike`, not just `char` strings.
+// code unit are excluded via `AnyStringLike`, not just `char` strings.
 template<typename T>
-concept Container = Range<T> && (!StringViewLike<T>) && (!PairConvertible<T>);
+concept Container = Range<T> && (!AnyStringLike<T>) && (!PairConvertible<T>);
 
 #pragma endregion
 #pragma region Variants

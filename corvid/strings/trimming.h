@@ -35,7 +35,7 @@ namespace corvid::strings { inline namespace trimming {
 // copy.
 
 // Trim whitespace on left, returning part. When all whitespace, returns empty.
-template<StringViewLike S,
+template<AnyStringLike S,
     typename R = std::basic_string_view<char_type_of_t<S>>>
 [[nodiscard]] constexpr auto
 trim_left(const S& whole, basic_delim<char_type_of_t<S>> ws = {}) {
@@ -49,7 +49,7 @@ trim_left(const S& whole, basic_delim<char_type_of_t<S>> ws = {}) {
 
 // Trim whitespace on right, returning part. When all whitespace, returns
 // empty.
-template<StringViewLike S,
+template<AnyStringLike S,
     typename R = std::basic_string_view<char_type_of_t<S>>>
 [[nodiscard]] constexpr auto
 trim_right(const S& whole, basic_delim<char_type_of_t<S>> ws = {}) {
@@ -59,7 +59,7 @@ trim_right(const S& whole, basic_delim<char_type_of_t<S>> ws = {}) {
 }
 
 // Trim whitespace, returning part.
-template<StringViewLike S,
+template<AnyStringLike S,
     typename R = std::basic_string_view<char_type_of_t<S>>>
 [[nodiscard]] constexpr auto
 trim(const S& whole, basic_delim<char_type_of_t<S>> ws = {}) {
@@ -127,7 +127,7 @@ void trim(std::basic_string<C>& whole, basic_delim<C> ws = {}) {
 // owning string type to get a copy.
 
 // Trim off `prefix`, returning part.
-template<StringViewLike S,
+template<AnyStringLike S,
     typename R = std::basic_string_view<char_type_of_t<S>>>
 [[nodiscard]] constexpr auto
 trim_prefix(const S& whole, std::basic_string_view<char_type_of_t<S>> prefix) {
@@ -137,7 +137,7 @@ trim_prefix(const S& whole, std::basic_string_view<char_type_of_t<S>> prefix) {
 }
 
 // Trim off `suffix`, returning part.
-template<StringViewLike S,
+template<AnyStringLike S,
     typename R = std::basic_string_view<char_type_of_t<S>>>
 [[nodiscard]] constexpr auto
 trim_suffix(const S& whole, std::basic_string_view<char_type_of_t<S>> suffix) {
@@ -159,7 +159,7 @@ template<CharType CharT>
 // For braces, the delimiter is interpreted as a pair of characters.
 
 // Trim off matching braces, returning part.
-template<StringViewLike S,
+template<AnyStringLike S,
     typename R = std::basic_string_view<char_type_of_t<S>>>
 [[nodiscard]] constexpr auto trim_braces(const S& whole,
     basic_delim<char_type_of_t<S>> braces =
@@ -175,7 +175,7 @@ template<StringViewLike S,
 }
 
 // Add braces.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto add_braces(const S& whole,
     basic_delim<char_type_of_t<S>> braces =
         bracket_delim<char_type_of_t<S>>()) {

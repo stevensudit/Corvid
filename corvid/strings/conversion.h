@@ -97,7 +97,7 @@ extract_num(std::basic_string_view<CharT>& sv) {
 // On success, returns optional with value.
 //
 // On failure, returns optional without value.
-template<std::integral T = int64_t, int base = 10, StringViewLike S>
+template<std::integral T = int64_t, int base = 10, AnyStringLike S>
 [[nodiscard]] constexpr std::optional<T> parse_num(const S& s) {
   auto sv = as_view(s);
   T t{};
@@ -112,7 +112,7 @@ template<std::integral T = int64_t, int base = 10, StringViewLike S>
 // On success, returns parsed value.
 //
 // On failure, returns `default_value`.
-template<std::integral T = int64_t, int base = 10, StringViewLike S>
+template<std::integral T = int64_t, int base = 10, AnyStringLike S>
 [[nodiscard]] constexpr T parse_num(const S& s, T default_value) {
   auto sv = as_view(s);
   T t{};
@@ -228,7 +228,7 @@ extract_num(std::basic_string_view<CharT>& sv) {
 //
 // On failure, returns optional without value.
 template<std::floating_point T,
-    std::chars_format fmt = std::chars_format::general, StringViewLike S>
+    std::chars_format fmt = std::chars_format::general, AnyStringLike S>
 [[nodiscard]] constexpr std::optional<T> parse_num(const S& s) {
   auto sv = as_view(s);
   T t{};
@@ -244,7 +244,7 @@ template<std::floating_point T,
 //
 // On failure, returns `default_value`.
 template<std::floating_point T,
-    std::chars_format fmt = std::chars_format::general, StringViewLike S>
+    std::chars_format fmt = std::chars_format::general, AnyStringLike S>
 [[nodiscard]] constexpr T parse_num(const S& s, T default_value) {
   auto sv = as_view(s);
   T t{};
@@ -337,7 +337,7 @@ constexpr bool stream_append_v = false;
 
 // Append streamable `t` to `target`. Returns `target`.
 auto& append_stream(AppendTarget auto& target, const OStreamable auto& t) {
-  if constexpr (StringViewConvertible<decltype(target)>) {
+  if constexpr (AnyStringLike<decltype(target)>) {
     std::stringstream s;
     s << t;
     target.append(s.str());

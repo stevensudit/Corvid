@@ -102,7 +102,7 @@ namespace corvid::strings { inline namespace locating {
 // C++20, range-based construction was added for `std::string_view`, so we have
 // to manually exclude it.
 template<typename T>
-concept SingleLocateValue = (StringViewConvertible<T> || Char<T>);
+concept SingleLocateValue = (AnyStringLike<T> || Char<T>);
 
 #pragma endregion
 #pragma region as_views
@@ -237,7 +237,7 @@ from_npos(const std::string_view& s, location loc) noexcept {
 // through `value_size` so elements that merely convert to a view (e.g.
 // `const char*`) work.
 [[nodiscard]] constexpr size_t min_value_size(
-    const StringViewConvertibleSpan auto& values) noexcept {
+    const AnyStringSpanLike auto& values) noexcept {
   auto smallest =
       std::ranges::min_element(values, [](const auto& a, const auto& b) {
         return value_size(a) < value_size(b);
@@ -278,7 +278,7 @@ as_pos_range(const std::string_view& s, position pos) noexcept {
 // `locate` fails, because `pos_value` must be in range (and not npos).
 constexpr position point_past(position& pos, char) noexcept { return ++pos; }
 constexpr position
-point_past(position& pos, const StringViewConvertible auto& value) noexcept {
+point_past(position& pos, const AnyStringLike auto& value) noexcept {
   return pos += std::max(value_size(value), size_t{1});
 }
 constexpr position
@@ -537,7 +537,7 @@ template<npos_choice npv = npos_choice::npos>
 // elements are `const char*`.
 template<npos_choice npv = npos_choice::npos>
 [[nodiscard]] constexpr location locate_any_string(std::string_view s,
-    const StringViewConvertibleSpan auto& values, position pos = 0) {
+    const AnyStringSpanLike auto& values, position pos = 0) {
   auto best = nloc;
   for (position pos_value = 0; pos_value < values.size(); ++pos_value) {
     const std::string_view value{values[pos_value]};
@@ -552,7 +552,7 @@ template<npos_choice npv = npos_choice::npos>
 // Locate none of the strings.
 template<npos_choice npv = npos_choice::npos>
 [[nodiscard]] constexpr location locate_none_string(std::string_view s,
-    const StringViewConvertibleSpan auto& values, position pos = 0) {
+    const AnyStringSpanLike auto& values, position pos = 0) {
   for (; pos < s.size(); ++pos) {
     bool matched{};
     position pos_value = 0;
@@ -577,7 +577,7 @@ template<npos_choice npv = npos_choice::npos>
 // lowest value index, as above.
 template<npos_choice npv = npos_choice::npos>
 [[nodiscard]] constexpr location rlocate_any_string(std::string_view s,
-    const StringViewConvertibleSpan auto& values, position pos = npos) {
+    const AnyStringSpanLike auto& values, position pos = npos) {
   // The cap exists for the early break below; `rfind` clamps on its own, and
   // an empty value matches at `size()`, exactly as in the forward direction.
   pos = std::min(pos, s.size());
@@ -596,7 +596,7 @@ template<npos_choice npv = npos_choice::npos>
 // Reverse-locate none of the strings.
 template<npos_choice npv = npos_choice::npos>
 [[nodiscard]] constexpr location rlocate_none_string(std::string_view s,
-    const StringViewConvertibleSpan auto& values, position pos = npos) {
+    const AnyStringSpanLike auto& values, position pos = npos) {
   if (s.empty()) return as_nloc<npv>(s, values);
   if (pos >= s.size()) pos = s.size() - 1;
   for (++pos; pos-- > 0;) {
@@ -634,9 +634,9 @@ locate(std::string_view s, auto&& value, position pos = 0) {
     return locate<npv>(s, std::span{value}, pos);
   else if constexpr (ConstCharSpan<T>)
     return helpers::locate_any_char<npv>(s, value, pos);
-  else if constexpr (StringViewConvertibleSpan<T>)
+  else if constexpr (AnyStringSpanLike<T>)
     return helpers::locate_any_string<npv>(s, value, pos);
-  else if constexpr (StringViewConvertible<T>)
+  else if constexpr (AnyStringLike<T>)
     return helpers::locate_string<npv>(s, std::string_view{value}, pos);
   else if constexpr (SpanConvertible<T>)
     return locate<npv>(s, std::span{value}, pos);
@@ -676,9 +676,9 @@ locate_not(std::string_view s, auto&& value, position pos = 0) {
     return locate_not<npv>(s, std::span{value}, pos);
   else if constexpr (ConstCharSpan<T>)
     return helpers::locate_none_char<npv>(s, value, pos);
-  else if constexpr (StringViewConvertibleSpan<T>)
+  else if constexpr (AnyStringSpanLike<T>)
     return helpers::locate_none_string<npv>(s, value, pos);
-  else if constexpr (StringViewConvertible<T>)
+  else if constexpr (AnyStringLike<T>)
     return helpers::locate_not_string<npv>(s, std::string_view{value}, pos);
   else if constexpr (SpanConvertible<T>)
     return locate_not<npv>(s, std::span{value}, pos);
@@ -718,9 +718,9 @@ rlocate(std::string_view s, auto&& value, position pos = npos) {
     return rlocate<npv>(s, std::span{value}, pos);
   else if constexpr (ConstCharSpan<T>)
     return helpers::rlocate_any_char<npv>(s, value, pos);
-  else if constexpr (StringViewConvertibleSpan<T>)
+  else if constexpr (AnyStringSpanLike<T>)
     return helpers::rlocate_any_string<npv>(s, value, pos);
-  else if constexpr (StringViewConvertible<T>)
+  else if constexpr (AnyStringLike<T>)
     return helpers::rlocate_string<npv>(s, std::string_view{value}, pos);
   else if constexpr (SpanConvertible<T>)
     return rlocate<npv>(s, std::span{value}, pos);
@@ -760,9 +760,9 @@ rlocate_not(std::string_view s, auto&& value, position pos = npos) {
     return rlocate_not<npv>(s, std::span{value}, pos);
   else if constexpr (ConstCharSpan<T>)
     return helpers::rlocate_none_char<npv>(s, value, pos);
-  else if constexpr (StringViewConvertibleSpan<T>)
+  else if constexpr (AnyStringSpanLike<T>)
     return helpers::rlocate_none_string<npv>(s, value, pos);
-  else if constexpr (StringViewConvertible<T>)
+  else if constexpr (AnyStringLike<T>)
     return helpers::rlocate_not_string<npv>(s, std::string_view{value}, pos);
   else if constexpr (SpanConvertible<T>)
     return rlocate_not<npv>(s, std::span{value}, pos);

@@ -93,7 +93,7 @@ struct string_partition: string_partition_base<CharT> {
 };
 
 // Deduce the code unit from any string-like arguments.
-template<StringViewLike S, StringViewLike T>
+template<AnyStringLike S, AnyStringLike T>
 string_partition(const S&, const T&) -> string_partition<char_type_of_t<S>>;
 
 #pragma endregion
@@ -125,7 +125,7 @@ struct string_rpartition: string_partition_base<CharT> {
 };
 
 // Deduce the code unit from any string-like arguments.
-template<StringViewLike S, StringViewLike T>
+template<AnyStringLike S, AnyStringLike T>
 string_rpartition(const S&, const T&) -> string_rpartition<char_type_of_t<S>>;
 
 #pragma endregion

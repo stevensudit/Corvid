@@ -168,22 +168,6 @@ struct flexi_string_char<basic_flexi_string<CharT, Policy>> {
   using type = CharT;
 };
 
-// Whether `T` converts to a view of `CharT` and not to a pointer to it, which
-// is what `std::basic_string` asks of the sources its templates accept.
-template<typename T, typename CharT>
-concept StringViewLike =
-    std::convertible_to<const T&, std::basic_string_view<CharT>> &&
-    (!std::convertible_to<const T&, const CharT*>);
-
-// Whether `T` is one of the iterator types of a string over `CharT`.
-//
-// The iterators are pointers, and a parameter declared as one would also
-// accept a literal 0, which would make `erase(0, 0)` ambiguous. A parameter
-// constrained by this concept does not.
-template<typename T, typename CharT>
-concept StringIterator =
-    std::is_pointer_v<T> && std::convertible_to<T, const CharT*>;
-
 } // namespace details
 
 // Whether `T` is a mutable string over `CharT` or a read-only one, under any
@@ -712,7 +696,7 @@ public:
     do_assign(other.view().substr(pos, count));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type>
+  requires BasicStringViewLike<T, value_type>
   constexpr basic_flexi_string(const T& text, size_t pos, size_t count) {
     do_assign(do_get_as_source(text).substr(pos, count));
   }
@@ -726,7 +710,7 @@ public:
   //
   // A source for which `is_null_string` is true gives a null string.
   template<typename T>
-  requires details::StringViewLike<T, value_type> &&
+  requires BasicStringViewLike<T, value_type> &&
            (!std::same_as<T, basic_flexi_string>)
   constexpr explicit basic_flexi_string(const T& text) {
     do_assign(do_get_as_source(text));
@@ -829,7 +813,7 @@ public:
     return assign(chars);
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly) &&
+  requires BasicStringViewLike<T, value_type> && (!is_readonly) &&
            (!std::same_as<T, basic_flexi_string>)
   constexpr basic_flexi_string& operator=(const T& text) {
     return assign(text);
@@ -878,12 +862,12 @@ public:
     return do_assign(view_t(chars.begin(), chars.size()));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type>
+  requires BasicStringViewLike<T, value_type>
   constexpr basic_flexi_string& assign(const T& text) {
     return do_assign(do_get_as_source(text));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type>
+  requires BasicStringViewLike<T, value_type>
   constexpr basic_flexi_string&
   assign(const T& text, size_t pos, size_t count = npos) {
     return do_assign(do_get_as_source(text).substr(pos, count));
@@ -1262,7 +1246,7 @@ public:
     return view().compare(pos, count, text);
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type>
+  requires BasicStringViewLike<T, value_type>
   [[nodiscard]] constexpr int compare(size_t pos, size_t count, const T& text,
       size_t text_pos, size_t text_count = npos) const {
     return view().compare(pos, count, view_t{text}, text_pos, text_count);
@@ -1331,7 +1315,7 @@ public:
   // Content comparison with anything that converts to a view.
   //
   // Null and empty compare equal.
-  template<BasicStringViewConvertible<value_type> T>
+  template<BasicStringLike<value_type> T>
   [[nodiscard]] friend constexpr bool
   operator==(const basic_flexi_string& l, const T& r) {
     const auto lv = l.view();
@@ -1344,7 +1328,7 @@ public:
     }
     return (lv == rv);
   }
-  template<BasicStringViewConvertible<value_type> T>
+  template<BasicStringLike<value_type> T>
   [[nodiscard]] friend constexpr auto
   operator<=>(const basic_flexi_string& l, const T& r) {
     return l.view() <=> do_get_as_source(r);
@@ -1422,12 +1406,12 @@ public:
     return do_append(view_t(chars.begin(), chars.size()));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string& append(const T& text) {
     return do_append(do_get_as_source(text));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string&
   append(const T& text, size_t pos, size_t count = npos) {
     return do_append(do_get_as_source(text).substr(pos, count));
@@ -1459,7 +1443,7 @@ public:
     return append(chars);
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string& operator+=(const T& text) {
     return append(text);
   }
@@ -1485,36 +1469,36 @@ public:
     return do_replace_fill(pos, 0, count, ch);
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string& insert(size_t pos, const T& text) {
     return do_insert(pos, do_get_as_source(text));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string&
   insert(size_t pos, const T& text, size_t text_pos, size_t count = npos) {
     return do_insert(pos, do_get_as_source(text).substr(text_pos, count));
   }
-  template<details::StringIterator<value_type> At>
+  template<StringIterator<value_type> At>
   requires(!is_readonly)
   constexpr iterator insert(At at, value_type ch) {
     return insert(at, 1, ch);
   }
-  template<details::StringIterator<value_type> At>
+  template<StringIterator<value_type> At>
   requires(!is_readonly)
   constexpr iterator insert(At at, size_t count, value_type ch) {
     const auto pos = do_get_pos_from_iter(at);
     do_replace_fill(pos, 0, count, ch);
     return begin() + pos;
   }
-  template<details::StringIterator<value_type> At, std::input_iterator It>
+  template<StringIterator<value_type> At, std::input_iterator It>
   requires(!is_readonly)
   constexpr iterator insert(At at, It first, It last) {
     const auto pos = do_get_pos_from_iter(at);
     replace(at, at, first, last);
     return begin() + pos;
   }
-  template<details::StringIterator<value_type> At>
+  template<StringIterator<value_type> At>
   requires(!is_readonly)
   constexpr iterator insert(At at, std::initializer_list<value_type> chars) {
     const auto pos = do_get_pos_from_iter(at);
@@ -1542,13 +1526,12 @@ public:
     return do_replace_fill(pos, std::min(count, size() - pos), 0,
         value_type{});
   }
-  template<details::StringIterator<value_type> At>
+  template<StringIterator<value_type> At>
   requires(!is_readonly)
   constexpr iterator erase(At at) {
     return erase(at, at + 1);
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last>
+  template<StringIterator<value_type> First, StringIterator<value_type> Last>
   requires(!is_readonly)
   constexpr iterator erase(First first, Last last) {
     const auto pos = do_get_pos_from_iter(first);
@@ -1587,28 +1570,26 @@ public:
     return do_replace_fill(pos, std::min(count, size() - pos), fill_count, ch);
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string&
   replace(size_t pos, size_t count, const T& text) {
     return do_replace_at(pos, count, do_get_as_source(text));
   }
   template<typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string& replace(size_t pos, size_t count,
       const T& text, size_t text_pos, size_t text_count = npos) {
     return do_replace_at(pos, count,
         do_get_as_source(text).substr(text_pos, text_count));
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last>
+  template<StringIterator<value_type> First, StringIterator<value_type> Last>
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, const value_type* text) {
     return do_replace_at(do_get_pos_from_iter(first),
         do_get_count_from_iters(first, last), do_get_as_source(text));
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last>
+  template<StringIterator<value_type> First, StringIterator<value_type> Last>
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, const value_type* text, size_t text_count) {
@@ -1616,24 +1597,23 @@ public:
         do_get_count_from_iters(first, last),
         do_get_as_source(text, text_count));
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last>
+  template<StringIterator<value_type> First, StringIterator<value_type> Last>
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, size_t fill_count, value_type ch) {
     return do_replace_fill(do_get_pos_from_iter(first),
         do_get_count_from_iters(first, last), fill_count, ch);
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last, typename T>
-  requires details::StringViewLike<T, value_type> && (!is_readonly)
+  template<StringIterator<value_type> First, StringIterator<value_type> Last,
+      typename T>
+  requires BasicStringViewLike<T, value_type> && (!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, const T& text) {
     return do_replace_at(do_get_pos_from_iter(first),
         do_get_count_from_iters(first, last), do_get_as_source(text));
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last, std::input_iterator It>
+  template<StringIterator<value_type> First, StringIterator<value_type> Last,
+      std::input_iterator It>
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, It from, It to) {
@@ -1647,8 +1627,7 @@ public:
       return do_replace(pos, count, view_t{gathered});
     }
   }
-  template<details::StringIterator<value_type> First,
-      details::StringIterator<value_type> Last>
+  template<StringIterator<value_type> First, StringIterator<value_type> Last>
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, std::initializer_list<value_type> chars) {
@@ -1730,12 +1709,12 @@ public:
   //
   // An rvalue `flexi_string` donates its buffer, and a `readonly_string` never
   // does. The result is null only when both operands are.
-  template<BasicStringViewConvertible<value_type> T>
+  template<BasicStringLike<value_type> T>
   [[nodiscard]] friend constexpr mutable_t
   operator+(const basic_flexi_string& l, const T& r) {
     return do_join(l.view(), do_get_as_source(r));
   }
-  template<BasicStringViewConvertible<value_type> T>
+  template<BasicStringLike<value_type> T>
   requires(!AnyFlexiString<T>)
   [[nodiscard]] friend constexpr mutable_t
   operator+(const T& l, const basic_flexi_string& r) {
@@ -1749,14 +1728,14 @@ public:
   operator+(value_type l, const basic_flexi_string& r) {
     return do_join(view_t(&l, 1), r.view());
   }
-  template<BasicStringViewConvertible<value_type> T>
+  template<BasicStringLike<value_type> T>
   requires(!is_readonly)
   [[nodiscard]] friend constexpr mutable_t
   operator+(basic_flexi_string&& l, const T& r) {
     l.do_append(do_get_as_source(r));
     return std::move(l);
   }
-  template<BasicStringViewConvertible<value_type> T>
+  template<BasicStringLike<value_type> T>
   requires(!is_readonly)
   [[nodiscard]] friend constexpr mutable_t
   operator+(const T& l, basic_flexi_string&& r) {

@@ -76,7 +76,7 @@ struct code_unit_pred {
   [[nodiscard]] constexpr bool operator()(CharType auto c) const noexcept {
     return CharPred{}(c);
   }
-  template<StringViewLike S>
+  template<AnyStringLike S>
   [[nodiscard]] constexpr bool operator()(const S& s) const noexcept {
     const auto sv = as_view(s);
     return !sv.empty() && std::ranges::all_of(sv, CharPred{});
@@ -191,7 +191,7 @@ inline constexpr details::code_unit_pred<details::printable_char>
 // So `is_python_lower("abc0")` is true, unlike `is_lower("abc0")`, while empty
 // and letterless strings are false for both.
 
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr bool is_python_lower(const S& s) noexcept {
   bool has_letter{};
   for (const auto c : as_view(s)) {
@@ -201,7 +201,7 @@ template<StringViewLike S>
   return has_letter;
 }
 
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr bool is_python_upper(const S& s) noexcept {
   bool has_letter{};
   for (const auto c : as_view(s)) {
@@ -217,7 +217,7 @@ template<StringViewLike S>
 // word (following a non-letter, or the string start) is uppercase, and every
 // other letter is lowercase. Words break exactly as in `as_titled`, quirk
 // included, so `is_title(as_titled(s))` holds whenever `s` has a letter.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr bool is_title(const S& s) noexcept {
   bool prev_alpha{};
   bool has_letter{};
@@ -251,7 +251,7 @@ constexpr void to_upper(Range auto& r) noexcept {
 //
 // Accepts any string-like argument and yields a `std::basic_string` of its
 // code-unit type.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto as_upper(const S& s) {
   std::basic_string<char_type_of_t<S>> r{as_view(s)};
   to_upper(r);
@@ -275,7 +275,7 @@ constexpr void to_lower(Range auto& r) noexcept {
 //
 // Accepts any string-like argument and yields a `std::basic_string` of its
 // code-unit type.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto as_lower(const S& s) {
   std::basic_string<char_type_of_t<S>> r{as_view(s)};
   to_lower(r);
@@ -302,7 +302,7 @@ constexpr void to_swapped(Range auto& r) noexcept {
 //
 // Accepts any string-like argument and yields a `std::basic_string` of its
 // code-unit type.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto as_swapped(const S& s) {
   std::basic_string<char_type_of_t<S>> r{as_view(s)};
   to_swapped(r);
@@ -324,7 +324,7 @@ constexpr void to_capitalized(Range auto& r) noexcept {
 //
 // Accepts any string-like argument and yields a `std::basic_string` of its
 // code-unit type.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto as_capitalized(const S& s) {
   std::basic_string<char_type_of_t<S>> r{as_view(s)};
   to_capitalized(r);
@@ -350,7 +350,7 @@ constexpr void to_titled(Range auto& r) noexcept {
 //
 // Accepts any string-like argument and yields a `std::basic_string` of its
 // code-unit type.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto as_titled(const S& s) {
   std::basic_string<char_type_of_t<S>> r{as_view(s)};
   to_titled(r);
@@ -365,7 +365,7 @@ template<StringViewLike S>
 // In many cases, it is better to store `as_lower` versions and compare those,
 // particularly if one of the values is checked against repeatedly. Both
 // arguments must be string-like with the same code-unit type.
-template<StringViewLike A, StringViewLike B>
+template<AnyStringLike A, AnyStringLike B>
 requires std::same_as<char_type_of_t<A>, char_type_of_t<B>>
 [[nodiscard]] constexpr bool ci_equal(const A& a, const B& b) noexcept {
   const auto lhs = as_view(a);
@@ -379,7 +379,7 @@ requires std::same_as<char_type_of_t<A>, char_type_of_t<B>>
 // Compare case-insensitively, ordering as if both sides were lowercased.
 //
 // See above about using `as_lower` instead.
-template<StringViewLike A, StringViewLike B>
+template<AnyStringLike A, AnyStringLike B>
 requires std::same_as<char_type_of_t<A>, char_type_of_t<B>>
 [[nodiscard]] constexpr std::weak_ordering
 ci_compare(const A& a, const B& b) noexcept {

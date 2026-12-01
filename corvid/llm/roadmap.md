@@ -152,18 +152,16 @@ Each is a proper Corvid module with its own tests, not an LLM-private helper.
   oversight.
 - **A file mapping in `corvid/filesys`.** RAII over `mmap` of a file,
   read-only, Linux-only, reusing the `mmap_prot` and `mmap_mask` enums that
-  `os_enums.h` already has for the io_uring buffer pools. No cross-platform
+  `os_enums.h` already has for the io*uring buffer pools. No cross-platform
   mapped-file abstraction: there is no basis yet for knowing what the
   abstraction may hide. Hugepages are not offered (WSL does not support
   them, learned earlier in the io_uring work). DONE 2026-09-05:
-  `filesys/linux_mmap.h` holds the `mmap_*` enums (moved out of the OS enums,
-  closing the TODO there) and the RAII `memory_map` class: `create` over
-  the raw call, `map` and `map_all` over an `os_file`, `map_file` over a
-  path, `advise` over `madvise`, plus `unmap` and `release`. General rather
-  than read-only, since the io_uring pools want the same wrapper; tested in
-  `tests/linux/linux_mmap_test.cpp`. Named `memory_map` rather than `mmap`
-  because the bare class name was ambiguous with `::mmap` under
-  `using namespace corvid`.
+  `filesys/linux_mmap.h` holds the `mmap*\*`enums (moved out of the OS enums,
+closing the TODO there) and the RAII`memory_map`class:`create`over
+the raw call,`map`and`map_all`over an`os_file`, `map_file`over a
+path,`advise`over`madvise`, plus `unmap`and`release`. General rather
+than read-only, since the io_uring pools want the same wrapper; tested in
+`tests/linux/linux_mmap_test.cpp`. Named `memory_map`rather than`mmap`because the bare class name was ambiguous with`::mmap`under`using namespace corvid`.
 
 ## Stages
 
@@ -767,7 +765,7 @@ ms per block, dominated by the weight uploads), 1.7 s under ctest with CUDA
 context and cuBLAS initialization. `cublasSgemm` under the default math mode
 is full fp32, not TF32, so the tolerance is the CPU one.
 
-Status (2026-09-18, device gelu_new): the first hand-written kernel. The
+Status (2026-09-18, device gelu*new): the first hand-written kernel. The
 scalar `gelu_new(float)` in "gpt2_forward.h" is shared rather than copied:
 it carries `CUDA_HOST_DEVICE`, a new macro in "crossplatform.h" that expands
 to `__host__ __device__` under a CUDA compiler and to nothing elsewhere, so
@@ -780,7 +778,7 @@ which now runs all three ops on the device with no host round trip. The
 `cuda_ptr` review that preceded this op renamed it `cuda_buffer`, since it
 owns a sized allocation and is no pointer; `count()` became `size()`, the
 span and array transfer overloads assert the host side fits, and the LLM's
-`device_matrix` became `cuda_matrix` to match the band's `cuda_` prefix.
+`device_matrix` became `cuda_matrix` to match the band's `cuda*` prefix.
 
 Status (2026-09-19, review pass on the split): `inverse_std_dev` is the
 reciprocal of a new `std_dev`, and `softmax_row` became `softmax` over
@@ -985,7 +983,7 @@ device op takes its output as a forwarding reference constrained by
 `DeviceMatrixLike` ("cuda_matrix.cuh"), which admits a `cuda_matrix<T>` or a
 `cuda_matrix_view<T>` for a non-const `T`, and coerces it on the first line
 with `const auto& out_view = out.as_view();`, the idiom "splitting.h" uses for
-`StringViewLike`. `cuda_matrix::view()` became `as_view()`, and the view gained
+`AnyStringLike`. `cuda_matrix::view()` became `as_view()`, and the view gained
 an `as_view()` that returns itself, so the local binds a reference either way.
 The element type comes from `device_element_t<Out>` rather than deduction, so
 `std::type_identity_t` left the CUDA headers, `const_view_t` is a plain
@@ -1356,8 +1354,8 @@ into "meta". The header specializes libcu++'s `numeric_limits` for it from
 bit patterns, so `cuda_reduce::lowest<T>`, the softmax peak, and the mask's
 infinity find a bf16 limit where they find a float's, with no branch and no
 second special case. Tests: the bit patterns of exact values and the
-rounding of ties (1 + 2^-8 goes to the even 0x3F80, 1 + 3 * 2^-8 to 0x3F82),
-the comparisons, the limits (max is (2 - 2^-7) * 2^127 and lowest its
+rounding of ties (1 + 2^-8 goes to the even 0x3F80, 1 + 3 _ 2^-8 to 0x3F82),
+the comparisons, the limits (max is (2 - 2^-7) _ 2^127 and lowest its
 negation, both finite), and a device round trip over 64 threads through
 `block_max`, which exercises the identity and libcu++'s shuffle of a
 two-byte type. Next: the cuBLAS traits for `cublasGemmEx`, then the ops and
@@ -1510,7 +1508,7 @@ bisect prompt's greedy run as twenty cached steps, reported rather than
 checked. One run each on the RTX 4090 (Windows, driver 616.56):
 
 | engine   | prefill, 1023 tokens | decode at 1024 tokens | decode from 14 tokens |
-|----------|----------------------|-----------------------|-----------------------|
+| -------- | -------------------- | --------------------- | --------------------- |
 | `float`  | 17.9 ms, 57k tok/s   | 5.5 ms, 181 tok/s     | 2.9 ms, 345 tok/s     |
 | bf16     | 11.4 ms, 90k tok/s   | 2.3 ms, 438 tok/s     | 2.6 ms, 383 tok/s     |
 | `double` | 227 ms, 4.5k tok/s   | 2.8 ms, 359 tok/s     | 2.8 ms, 357 tok/s     |
@@ -1545,7 +1543,7 @@ the short context, five repetitions each, everything offloaded, flash
 attention and the f16 KV cache at their defaults. On the RTX 4090:
 
 | file | backend | prefill, 1023 tokens | decode at 1023 tokens | decode from 14 tokens |
-|------|---------|----------------------|-----------------------|-----------------------|
+| ---- | ------- | -------------------- | --------------------- | --------------------- |
 | f32  | CUDA    | 48.3k tok/s          | 295 tok/s             | 394 tok/s             |
 | bf16 | CUDA    | 62.3k tok/s          | 601 tok/s             | 565 tok/s             |
 | f32  | Vulkan  | 47.7k tok/s          | 365 tok/s             | 362 tok/s             |
@@ -1833,8 +1831,7 @@ environmental science at the University of California, Berkeley," to "ali
 National Park, Alaska / The National Park Service has been working to mitigate
 the", matching 3 of the text's own next 16 tokens where the base model matched
 1 (the text continues "ali National Park & Preserve, Klondike Gold Rush
-National Historical Park,"). Every gate this stage set has passed. Next: stage
-6.
+National Historical Park,"). Every gate this stage set has passed. Next: stage 6.
 
 ### 6. A model that can hold an opinion
 

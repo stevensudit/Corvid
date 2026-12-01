@@ -41,7 +41,7 @@ constexpr position npos = std::string_view::npos;
 // code unit) from an argument that may be a `std::string`, a literal, a raw
 // pointer, or a view wrapper, while keeping the implicit-conversion ergonomics
 // that a bare `std::basic_string_view` parameter would lose.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto as_view(const S& s) noexcept {
   return std::basic_string_view<char_type_of_t<S>>{s};
 }

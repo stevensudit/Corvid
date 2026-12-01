@@ -67,7 +67,7 @@ namespace corvid::strings { inline namespace format_wrapping {
 // A keyed collection with string-like keys, whether ordered or hashed.
 template<typename M>
 concept KeyedCollection =
-    StringViewLike<typename M::key_type> &&
+    AnyStringLike<typename M::key_type> &&
     requires(const M& m, M::key_type k) {
       typename M::mapped_type;
       m.find(k);

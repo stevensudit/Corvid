@@ -727,7 +727,7 @@ TEST_CASE("Locate", "[StringUtilsTest]") {
     // locate(array<ch>). So this is supposed to return the location, which is
     // a pos of 8 and a value of 1, meaning 'i'. Instead, it's treating the
     // array as a string. Or, rather, as a SingleLocateValue =
-    // StringViewConvertible<T> || is_char_v<T>. So lets's sniff it out.
+    // AnyStringLike<T> || is_char_v<T>. So lets's sniff it out.
     CHECK((strings::locate(s, std::array{'x', 'i', 'y'})) ==
           ((location{8U, 1U})));
     // Locate(init<sv>).
@@ -968,7 +968,7 @@ TEST_CASE("Locate", "[StringUtilsTest]") {
     // error. That's because, while we can promote a single `const char*` to
     // a `std::string_view`, we can't do that for a whole bunch of them. We
     // also need to ensure that the `std::span<const std::string_view>` does
-    // not use `StringViewConvertible`, because that would break conversion
+    // not use `AnyStringLike`, because that would break conversion
     // from `std::array`.
     const auto abcbc = {"ab"sv, "cbc"sv};
     CHECK(strings::located(loc, s, abcbc) == true);

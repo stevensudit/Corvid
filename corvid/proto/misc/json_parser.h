@@ -1257,7 +1257,7 @@ public:
         [](json_writer& writer) { writer.end_array(); });
   }
 
-  template<StringViewConvertible S>
+  template<AnyStringLike S>
   requires(!SameAs<json_trusted, S>)
   [[nodiscard]] constexpr auto member_object(const S& key_text) {
     key(key_text);
@@ -1269,7 +1269,7 @@ public:
     return object();
   }
 
-  template<StringViewConvertible S>
+  template<AnyStringLike S>
   requires(!SameAs<json_trusted, S>)
   [[nodiscard]] constexpr auto member_array(const S& key_text) {
     key(key_text);
@@ -1285,7 +1285,7 @@ public:
 #pragma region Values
 
   // Write an object key. `json_trusted` skips the escape scan.
-  template<StringViewConvertible S>
+  template<AnyStringLike S>
   requires(!SameAs<json_trusted, S>)
   constexpr json_writer& key(const S& key_text) {
     write_key(std::string_view{key_text}, text_validation::untrusted);
@@ -1326,7 +1326,7 @@ public:
     return *this;
   }
 
-  template<StringViewConvertible S>
+  template<AnyStringLike S>
   requires(!SameAs<json_trusted, S>)
   constexpr json_writer& value(const S& s) {
     before_value();

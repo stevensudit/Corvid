@@ -182,7 +182,7 @@ constexpr void dedent_fill(std::basic_string_view<CharT> sv, size_t margin,
 //
 // When the text is a literal, as it most often will be, prefer the consteval
 // overload below, which leaves nothing at all for runtime.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto dedent(const S& s) {
   using C = char_type_of_t<S>;
   const auto sv = as_view(s);
@@ -236,7 +236,7 @@ template<basic_fixed_string Text>
 // The predicate is called with each line, including its line break, and a true
 // return adds the prefix. Line breaks are universal ("\r\n", "\r", or "\n"),
 // as in Python.
-template<StringViewLike S,
+template<AnyStringLike S,
     std::predicate<std::basic_string_view<char_type_of_t<S>>> Pred>
 [[nodiscard]] constexpr auto indent(const S& s,
     std::basic_string_view<char_type_of_t<S>> prefix, Pred pred) {
@@ -257,7 +257,7 @@ template<StringViewLike S,
 // untouched.
 //
 // For example, `indent("one\n\ntwo", "> ")` returns "> one\n\n> two".
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto
 indent(const S& s, std::basic_string_view<char_type_of_t<S>> prefix) {
   using C = char_type_of_t<S>;
@@ -471,7 +471,7 @@ constexpr void truncate_line(std::vector<std::basic_string<CharT>>& lines,
 // For example, `wrap("The quick brown fox jumped over the lazy dog",
 // {.width = 15})` returns {"The quick brown", "fox jumped over",
 // "the lazy dog"}.
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto
 wrap(const S& s, const wrap_options<char_type_of_t<S>>& options = {}) {
   using C = char_type_of_t<S>;
@@ -518,7 +518,7 @@ wrap(const S& s, const wrap_options<char_type_of_t<S>>& options = {}) {
 // joined by newlines, Python `textwrap.fill`-style.
 //
 // For example, `fill("one two three", {.width = 8})` returns "one two\nthree".
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto
 fill(const S& s, const wrap_options<char_type_of_t<S>>& options = {}) {
   using C = char_type_of_t<S>;
@@ -548,7 +548,7 @@ fill(const S& s, const wrap_options<char_type_of_t<S>>& options = {}) {
 //
 // For example, `shorten("Hello  world!", 12)` returns "Hello world!", while
 // at a width of 11 it returns "Hello [...]".
-template<StringViewLike S>
+template<AnyStringLike S>
 [[nodiscard]] constexpr auto shorten(const S& s, size_t width,
     std::basic_string_view<char_type_of_t<S>> placeholder =
         default_placeholder<char_type_of_t<S>>) {
