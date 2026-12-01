@@ -1698,6 +1698,59 @@ TEMPLATE_TEST_CASE("Stream extraction", "[FlexiStringSharedTest]",
   CHECK(holds(s, "z"));
 }
 
+TEMPLATE_TEST_CASE("Line extraction", "[FlexiStringSharedTest]",
+    NARROW_MUTABLE_STRINGS) {
+  using S = TestType;
+
+  std::istringstream in{
+      "alpha beta\n\nthe quick brown fox jumps over the lazy dog\nlast"};
+  S s{"before"};
+  getline(in, s);
+  CHECK(holds(s, "alpha beta"));
+
+  // An empty line is a success.
+  getline(in, s);
+  CHECK(holds(s, ""));
+  CHECK(in.good());
+  getline(in, s);
+  CHECK(holds(s, "the quick brown fox jumps over the lazy dog"));
+
+  // A last line with no newline is a success that also ends the stream.
+  getline(in, s);
+  CHECK(holds(s, "last"));
+  CHECK(in.eof());
+  CHECK_FALSE(in.fail());
+
+  // A read that finds the stream exhausted fails and leaves the string alone.
+  getline(in, s);
+  CHECK(in.fail());
+  CHECK(holds(s, "last"));
+
+  // Any character can end a line, and it is taken but not stored.
+  std::istringstream fields{"a,bc,,d"};
+  getline(fields, s, ',');
+  CHECK(holds(s, "a"));
+  getline(fields, s, ',');
+  CHECK(holds(s, "bc"));
+  getline(fields, s, ',');
+  CHECK(holds(s, ""));
+  getline(fields, s, ',');
+  CHECK(holds(s, "d"));
+  CHECK(fields.eof());
+
+  // A stream that is a temporary is accepted.
+  getline(std::istringstream{"one\ntwo"}, s);
+  CHECK(holds(s, "one"));
+  getline(std::istringstream{"one;two"}, s, ';');
+  CHECK(holds(s, "one"));
+
+  // A stream with nothing in it fails.
+  std::istringstream nothing{""};
+  getline(nothing, s);
+  CHECK(nothing.fail());
+  CHECK(nothing.eof());
+}
+
 #pragma endregion
 
 // NOLINTEND(bugprone-suspicious-stringview-data-usage)

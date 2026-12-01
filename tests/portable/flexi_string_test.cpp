@@ -30,6 +30,8 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -57,9 +59,9 @@
 // "flexi_string_shared_test.cpp". Every claim tested here comes from
 // "flexi_string_design.md", and the tests are grouped by its sections.
 //
-// Storage is observed from outside. `category_of` works out a string's
-// category from its public queries, and the allocation counter reports what
-// an operation allocated and released, so the tests hold for any layout.
+// Storage is observed from outside. `ownership` names a string's state, and
+// the allocation counter reports what an operation allocated and released, so
+// the tests hold for any layout.
 
 using namespace std::literals;
 using namespace corvid;
@@ -104,53 +106,28 @@ using oracle_of = std::basic_string<CharT>;
 // A character in the test's character type.
 #define CHR(ch) static_cast<C>(ch)
 
-// Where a string keeps its value, as section 4 of the design names it.
-enum class category : uint8_t {
-  null_string,
-  inline_buffer,
-  owned_buffer,
-  static_borrow,
-  unchecked_borrow
-};
+constexpr auto readonly_categories = std::to_array({string_ownership::null_ptr,
+    string_ownership::inline_buffer, string_ownership::dynamic_buffer,
+    string_ownership::static_borrow, string_ownership::unchecked_borrow});
 
-constexpr auto readonly_categories = std::to_array({category::null_string,
-    category::inline_buffer, category::owned_buffer, category::static_borrow,
-    category::unchecked_borrow});
-
-constexpr auto flexi_categories = std::to_array(
-    {category::null_string, category::inline_buffer, category::owned_buffer});
-
-// Work out the category of `s` from its public interface.
-//
-// The two kinds of borrow have no query, so they are told apart by copying:
-// a copy shares the buffer of a Static string and of no other. That copy may
-// allocate, so this must stay outside any counted code.
-template<typename S>
-[[nodiscard]] category category_of(const S& s) {
-  if (s.null()) return category::null_string;
-  if (s.is_inline_buffer()) return category::inline_buffer;
-  if (s.is_dynamic_buffer()) return category::owned_buffer;
-  // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
-  const S copy{s};
-  return (copy.data() == s.data())
-             ? category::static_borrow
-             : category::unchecked_borrow;
-}
+constexpr auto flexi_categories = std::to_array({string_ownership::null_ptr,
+    string_ownership::inline_buffer, string_ownership::dynamic_buffer});
 
 // Make a `readonly_string` that holds `text` in the category `where`.
 //
 // `text` must be terminated and must outlive the result, as a literal does.
-// For `inline_buffer`, it must fit the inline buffer. For `null_string`, it
-// is ignored.
+// For `inline_buffer`, it must fit the inline buffer. For `null_ptr`, it is
+// ignored.
 template<typename CharT>
-[[nodiscard]] rs_of<CharT> make_readonly(category where, const CharT* text) {
+[[nodiscard]] rs_of<CharT>
+make_readonly(string_ownership where, const CharT* text) {
   using RS = rs_of<CharT>;
   switch (where) {
-  case category::null_string: return RS{};
-  case category::inline_buffer: return RS{text};
-  case category::owned_buffer: return RS{text}.make_dynamic();
-  case category::static_borrow: return RS{borrow_static(text)};
-  case category::unchecked_borrow: return RS{borrow_unchecked(text)};
+  case string_ownership::null_ptr: return RS{};
+  case string_ownership::inline_buffer: return RS{text};
+  case string_ownership::dynamic_buffer: return RS{text}.make_dynamic();
+  case string_ownership::static_borrow: return RS{borrow_static(text)};
+  case string_ownership::unchecked_borrow: return RS{borrow_unchecked(text)};
   }
   std::unreachable();
 }
@@ -158,12 +135,13 @@ template<typename CharT>
 // Make a `flexi_string` that holds `text` in the category `where`, which is
 // not permitted to be a borrow.
 template<typename CharT>
-[[nodiscard]] fs_of<CharT> make_flexi(category where, const CharT* text) {
+[[nodiscard]] fs_of<CharT>
+make_flexi(string_ownership where, const CharT* text) {
   using FS = fs_of<CharT>;
   switch (where) {
-  case category::null_string: return FS{};
-  case category::inline_buffer: return FS{text};
-  case category::owned_buffer: return FS{text}.make_dynamic();
+  case string_ownership::null_ptr: return FS{};
+  case string_ownership::inline_buffer: return FS{text};
+  case string_ownership::dynamic_buffer: return FS{text}.make_dynamic();
   default: break;
   }
   std::unreachable();
@@ -302,6 +280,17 @@ TEMPLATE_TEST_CASE("Type properties", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(std::contiguous_iterator<typename RS::iterator>);
   static_assert(std::ranges::contiguous_range<FS>);
   static_assert(std::ranges::contiguous_range<RS>);
+
+  // Each is a sized, common range, and converts to a span as
+  // `std::basic_string` does, with only a `flexi_string` giving a mutable one.
+  static_assert(std::ranges::sized_range<FS>);
+  static_assert(std::ranges::sized_range<RS>);
+  static_assert(std::ranges::common_range<FS>);
+  static_assert(std::ranges::common_range<RS>);
+  static_assert(std::convertible_to<FS&, std::span<C>>);
+  static_assert(std::convertible_to<const FS&, std::span<const C>>);
+  static_assert(std::convertible_to<RS&, std::span<const C>>);
+  static_assert(!std::convertible_to<RS&, std::span<C>>);
 
   // A `flexi_string` gives mutable access to its characters.
   static_assert(std::same_as<decltype(std::declval<FS&>().data()), C*>);
@@ -753,6 +742,39 @@ TEMPLATE_TEST_CASE("Null and the mutators", "[FlexiStringTest]",
 }
 
 #pragma endregion
+#pragma region Ownership
+
+// `ownership` names the state, and agrees with what the other queries and a
+// copy show from outside.
+TEMPLATE_TEST_CASE("Ownership", "[FlexiStringTest]", STRING_CHARS) {
+  using C = TestType;
+  using RS = rs_of<C>;
+
+  // A copy shares the buffer of a Static string and of no other.
+  for (const auto where : readonly_categories) {
+    CAPTURE(where);
+    const auto ro = make_readonly<C>(where, TXT("abc"));
+    CHECK(ro.ownership() == where);
+    CHECK(ro.null() == (where == string_ownership::null_ptr));
+    CHECK(ro.is_inline_buffer() == (where == string_ownership::inline_buffer));
+    CHECK(
+        ro.is_dynamic_buffer() == (where == string_ownership::dynamic_buffer));
+    const RS copy{ro};
+    const auto is_shared = !ro.null() && (copy.data() == ro.data());
+    CHECK(is_shared == (where == string_ownership::static_borrow));
+  }
+  for (const auto where : flexi_categories) {
+    CAPTURE(where);
+    const auto fs = make_flexi<C>(where, TXT("abc"));
+    CHECK(fs.ownership() == where);
+    CHECK(fs.null() == (where == string_ownership::null_ptr));
+    CHECK(fs.is_inline_buffer() == (where == string_ownership::inline_buffer));
+    CHECK(
+        fs.is_dynamic_buffer() == (where == string_ownership::dynamic_buffer));
+  }
+}
+
+#pragma endregion
 #pragma region Construction
 
 TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
@@ -773,13 +795,13 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     std::optional<RS> ro;
     CHECK(counts_in([&] { ro.emplace(borrow_static(text)); }) == none);
     CHECK(ro->data() == text);
-    CHECK(category_of(*ro) == category::static_borrow);
+    CHECK(ro->ownership() == string_ownership::static_borrow);
     CHECK(ro->capacity() == ro->size());
     CHECK(holds(*ro, TXT("the quick brown fox")));
     RS assigned{fox};
     assigned = borrow_static(text);
     CHECK(assigned.data() == text);
-    CHECK(category_of(assigned) == category::static_borrow);
+    CHECK(assigned.ownership() == string_ownership::static_borrow);
   }
   // An Unchecked borrow does too.
   if (true) {
@@ -787,13 +809,13 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     std::optional<RS> ro;
     CHECK(counts_in([&] { ro.emplace(borrow_unchecked(source)); }) == none);
     CHECK(ro->data() == source.data());
-    CHECK(category_of(*ro) == category::unchecked_borrow);
+    CHECK(ro->ownership() == string_ownership::unchecked_borrow);
     CHECK(ro->capacity() == ro->size());
     CHECK(holds(*ro, fox));
     RS assigned;
     assigned = borrow_unchecked(source);
     CHECK(assigned.data() == source.data());
-    CHECK(category_of(assigned) == category::unchecked_borrow);
+    CHECK(assigned.ownership() == string_ownership::unchecked_borrow);
   }
   // Every terminated source can be borrowed.
   if (true) {
@@ -828,19 +850,19 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     const cview_of<C> c_view{text};
     std::optional<RS> ro;
     CHECK(counts_in([&] { ro.emplace(tiny); }) == none);
-    CHECK(category_of(*ro) == category::inline_buffer);
+    CHECK(ro->ownership() == string_ownership::inline_buffer);
     CHECK(holds(*ro, tiny));
     CHECK(allocations_in([&] { ro.emplace(fox); }) == 1);
-    CHECK(category_of(*ro) == category::owned_buffer);
+    CHECK(ro->ownership() == string_ownership::dynamic_buffer);
     CHECK(holds(*ro, fox));
     CHECK(allocations_in([&] { ro.emplace(text); }) == 1);
-    CHECK(category_of(*ro) == category::owned_buffer);
+    CHECK(ro->ownership() == string_ownership::dynamic_buffer);
     CHECK(ro->data() != text.data());
     CHECK(allocations_in([&] { ro.emplace(c_view); }) == 1);
-    CHECK(category_of(*ro) == category::owned_buffer);
+    CHECK(ro->ownership() == string_ownership::dynamic_buffer);
     CHECK(ro->data() != text.data());
     CHECK(allocations_in([&] { ro.emplace(text.c_str()); }) == 1);
-    CHECK(category_of(*ro) == category::owned_buffer);
+    CHECK(ro->ownership() == string_ownership::dynamic_buffer);
     CHECK(ro->data() != text.data());
   }
   // The inline buffer holds exactly `inline_buffer_capacity` characters.
@@ -849,9 +871,9 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     const auto spills = make_text<C>(RS::inline_buffer_capacity + 1);
     const RS inline_string{fits};
     const RS owned_string{spills};
-    CHECK(category_of(inline_string) == category::inline_buffer);
+    CHECK(inline_string.ownership() == string_ownership::inline_buffer);
     CHECK(inline_string.capacity() == RS::inline_buffer_capacity);
-    CHECK(category_of(owned_string) == category::owned_buffer);
+    CHECK(owned_string.ownership() == string_ownership::dynamic_buffer);
     CHECK(holds(inline_string, fits));
     CHECK(holds(owned_string, spills));
   }
@@ -859,7 +881,7 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
   if (true) {
     std::optional<RS> ro;
     CHECK(counts_in([&] { ro.emplace(TXT("")); }) == none);
-    CHECK(category_of(*ro) == category::static_borrow);
+    CHECK(ro->ownership() == string_ownership::static_borrow);
     CHECK(ro->data() == RS{}.c_str());
     CHECK(counts_in([&] { ro.emplace(view_t{TXT("")}); }) == none);
     CHECK(ro->data() == RS{}.c_str());
@@ -877,7 +899,7 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     CHECK(holds(*ro, fox));
     CHECK(holds(large, fox));
     CHECK(counts_in([&] { ro.emplace(small); }) == allocation_counts{0, 1});
-    CHECK(category_of(*ro) == category::inline_buffer);
+    CHECK(ro->ownership() == string_ownership::inline_buffer);
     CHECK(holds(small, tiny));
   }
   // A `flexi_string` rvalue gives up its dynamic buffer, and is left null.
@@ -889,13 +911,13 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     CHECK(counts_in([&] { ro.emplace(std::move(large)); }) == none);
     CHECK(ro->data() == data);
     CHECK(ro->capacity() == capacity);
-    CHECK(category_of(*ro) == category::owned_buffer);
+    CHECK(ro->ownership() == string_ownership::dynamic_buffer);
     // NOLINTNEXTLINE(bugprone-use-after-move)
     CHECK(large.null());
 
     FS small{tiny};
     const RS from_small{std::move(small)};
-    CHECK(category_of(from_small) == category::inline_buffer);
+    CHECK(from_small.ownership() == string_ownership::inline_buffer);
     CHECK(holds(from_small, tiny));
     // NOLINTNEXTLINE(bugprone-use-after-move)
     CHECK(small.null());
@@ -914,9 +936,9 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
   if (true) {
     RS ro;
     ro.assign(tiny);
-    CHECK(category_of(ro) == category::inline_buffer);
+    CHECK(ro.ownership() == string_ownership::inline_buffer);
     ro.assign(fox);
-    CHECK(category_of(ro) == category::owned_buffer);
+    CHECK(ro.ownership() == string_ownership::dynamic_buffer);
     CHECK(ro.data() != fox_text);
     ro.assign(5, CHR('x'));
     CHECK(holds(ro, TXT("xxxxx")));
@@ -926,7 +948,7 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     CHECK(holds(ro, TXT("quick")));
     ro.assign({CHR('a'), CHR('b')});
     CHECK(holds(ro, TXT("ab")));
-    CHECK(category_of(ro) == category::owned_buffer);
+    CHECK(ro.ownership() == string_ownership::dynamic_buffer);
   }
 }
 
@@ -944,11 +966,11 @@ TEMPLATE_TEST_CASE("Construction of a mutable string", "[FlexiStringTest]",
   if (true) {
     std::optional<FS> fs;
     CHECK(counts_in([&] { fs.emplace(tiny); }) == none);
-    CHECK(category_of(*fs) == category::inline_buffer);
+    CHECK(fs->ownership() == string_ownership::inline_buffer);
     CHECK(allocations_in([&] { fs.emplace(fox); }) == 1);
-    CHECK(category_of(*fs) == category::owned_buffer);
+    CHECK(fs->ownership() == string_ownership::dynamic_buffer);
     const FS empty{TXT("")};
-    CHECK(category_of(empty) == category::inline_buffer);
+    CHECK(empty.ownership() == string_ownership::inline_buffer);
     CHECK(empty.data() != FS{}.c_str());
   }
   // Building one from a `readonly_string` always copies, whatever the
@@ -957,9 +979,9 @@ TEMPLATE_TEST_CASE("Construction of a mutable string", "[FlexiStringTest]",
   if (true) {
     for (const auto where : readonly_categories) {
       CAPTURE(where);
-      if (where == category::null_string) continue;
+      if (where == string_ownership::null_ptr) continue;
       const auto* const text =
-          (where == category::inline_buffer)
+          (where == string_ownership::inline_buffer)
               ? TXT("abc")
               : TXT("the quick brown fox jumps");
       auto ro = make_readonly<C>(where, text);
@@ -968,8 +990,8 @@ TEMPLATE_TEST_CASE("Construction of a mutable string", "[FlexiStringTest]",
       CHECK(copied.data() != data);
       CHECK(copied == ro);
       CHECK(ro.data() == data);
-      CHECK(category_of(copied) != category::static_borrow);
-      CHECK(category_of(copied) != category::unchecked_borrow);
+      CHECK(copied.ownership() != string_ownership::static_borrow);
+      CHECK(copied.ownership() != string_ownership::unchecked_borrow);
       const FS moved{std::move(ro)};
       CHECK(moved.data() != data);
       CHECK(moved == copied);
@@ -984,13 +1006,13 @@ TEMPLATE_TEST_CASE("Construction of a mutable string", "[FlexiStringTest]",
     CHECK_FALSE(reserved.null());
     CHECK(reserved.empty());
     CHECK(reserved.capacity() >= 100);
-    CHECK(category_of(reserved) == category::owned_buffer);
+    CHECK(reserved.ownership() == string_ownership::dynamic_buffer);
     FS by_hand;
     by_hand.reserve(100);
     CHECK(reserved.capacity() == by_hand.capacity());
 
     const FS small{reserve_capacity(2)};
-    CHECK(category_of(small) == category::inline_buffer);
+    CHECK(small.ownership() == string_ownership::inline_buffer);
     CHECK(holds(small, TXT("")));
     CHECK(FS{reserve_capacity(0)}.null());
 
@@ -1007,11 +1029,11 @@ TEST_CASE("Literal operators", "[FlexiStringTest]") {
   if (true) {
     std::optional<readonly_string> ro;
     CHECK(counts_in([&] { ro.emplace("the quick brown fox"_rs); }) == none);
-    CHECK(category_of(*ro) == category::static_borrow);
+    CHECK(ro->ownership() == string_ownership::static_borrow);
     CHECK(*ro == "the quick brown fox");
     static_assert(std::same_as<decltype("abc"_rs), readonly_string>);
     static_assert("abc"_rs.size() == 3);
-    CHECK(category_of(""_rs) == category::static_borrow);
+    CHECK(""_rs.ownership() == string_ownership::static_borrow);
     CHECK_FALSE(""_rs.null());
   }
   // `_fs` is a copy.
@@ -1019,8 +1041,8 @@ TEST_CASE("Literal operators", "[FlexiStringTest]") {
     static_assert(std::same_as<decltype("abc"_fs), flexi_string>);
     const auto small = "abc"_fs;
     const auto large = "the quick brown fox"_fs;
-    CHECK(category_of(small) == category::inline_buffer);
-    CHECK(category_of(large) == category::owned_buffer);
+    CHECK(small.ownership() == string_ownership::inline_buffer);
+    CHECK(large.ownership() == string_ownership::dynamic_buffer);
     CHECK(large == "the quick brown fox");
   }
   // Both keep embedded zeros, and so do the other character types.
@@ -1179,8 +1201,8 @@ TEMPLATE_TEST_CASE("Move between categories", "[FlexiStringTest]",
   const allocation_counts none{0, 0};
 
   // The text each source holds. The inline one must fit every inline buffer.
-  const auto text_for = [](category where) {
-    return (where == category::inline_buffer)
+  const auto text_for = [](string_ownership where) {
+    return (where == string_ownership::inline_buffer)
                ? TXT("abc")
                : TXT("the quick brown fox jumps");
   };
@@ -1195,12 +1217,13 @@ TEMPLATE_TEST_CASE("Move between categories", "[FlexiStringTest]",
       const auto expected = source;
       const auto* const data = source.data();
       const auto released =
-          static_cast<size_t>(target_was == category::owned_buffer);
+          static_cast<size_t>(target_was == string_ownership::dynamic_buffer);
       const auto counts = counts_in([&] { target = std::move(source); });
       CHECK(counts == allocation_counts{0, released});
-      CHECK(category_of(target) == source_was);
+      CHECK(target.ownership() == source_was);
       CHECK(target.same(expected));
-      if (source_was != category::inline_buffer) CHECK(target.data() == data);
+      if (source_was != string_ownership::inline_buffer)
+        CHECK(target.data() == data);
       // NOLINTNEXTLINE(bugprone-use-after-move)
       CHECK(source.null());
     }
@@ -1212,8 +1235,9 @@ TEMPLATE_TEST_CASE("Move between categories", "[FlexiStringTest]",
     const auto* const data = source.data();
     std::optional<RS> target;
     CHECK(counts_in([&] { target.emplace(std::move(source)); }) == none);
-    CHECK(category_of(*target) == source_was);
-    if (source_was != category::inline_buffer) CHECK(target->data() == data);
+    CHECK(target->ownership() == source_was);
+    if (source_was != string_ownership::inline_buffer)
+      CHECK(target->data() == data);
     // NOLINTNEXTLINE(bugprone-use-after-move)
     CHECK(source.null());
   }
@@ -1226,8 +1250,8 @@ TEMPLATE_TEST_CASE("Move between categories", "[FlexiStringTest]",
       const auto left_before = left;
       const auto right_before = right;
       CHECK(counts_in([&] { swap(left, right); }) == none);
-      CHECK(category_of(left) == right_was);
-      CHECK(category_of(right) == left_was);
+      CHECK(left.ownership() == right_was);
+      CHECK(right.ownership() == left_was);
       CHECK(left.same(right_before));
       CHECK(right.same(left_before));
     }
@@ -1249,15 +1273,16 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
   // What the state table of section 6 gives for a source value that fits the
   // inline buffer.
   const auto expected_for_short =
-      [](category target_was, category source_was) {
-        if (source_was == category::null_string) return category::null_string;
-        if (source_was == category::static_borrow)
-          return category::static_borrow;
+      [](string_ownership target_was, string_ownership source_was) {
+        if (source_was == string_ownership::null_ptr)
+          return string_ownership::null_ptr;
+        if (source_was == string_ownership::static_borrow)
+          return string_ownership::static_borrow;
         const bool target_is_free =
-            (target_was == category::null_string) ||
-            (target_was == category::inline_buffer);
-        return target_is_free ? category::inline_buffer
-                              : category::owned_buffer;
+            (target_was == string_ownership::null_ptr) ||
+            (target_was == string_ownership::inline_buffer);
+        return target_is_free ? string_ownership::inline_buffer
+                              : string_ownership::dynamic_buffer;
       };
 
   // Every cell of the table, for a short value.
@@ -1269,37 +1294,38 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
       const auto* const source_data = source.data();
       const auto expected = expected_for_short(target_was, source_was);
       const auto allocated =
-          static_cast<size_t>(expected == category::owned_buffer);
+          static_cast<size_t>(expected == string_ownership::dynamic_buffer);
       const auto released =
-          static_cast<size_t>(target_was == category::owned_buffer);
+          static_cast<size_t>(target_was == string_ownership::dynamic_buffer);
 
       const auto counts = counts_in([&] { target = source; });
 
       CHECK(counts == allocation_counts{allocated, released});
-      CHECK(category_of(target) == expected);
+      CHECK(target.ownership() == expected);
       CHECK(target.same(source));
       CHECK(source.data() == source_data);
-      CHECK(category_of(source) == source_was);
-      if (expected == category::static_borrow)
+      CHECK(source.ownership() == source_was);
+      if (expected == string_ownership::static_borrow)
         CHECK(target.data() == source_data);
-      else if (expected != category::null_string)
+      else if (expected != string_ownership::null_ptr)
         CHECK(target.data() != source_data);
       // A fresh buffer is the smallest the layout allows for the value.
-      if (expected == category::owned_buffer) CHECK(target.capacity() == 3);
+      if (expected == string_ownership::dynamic_buffer)
+        CHECK(target.capacity() == 3);
     }
   }
   // Every cell again, for a value that does not fit the inline buffer.
   for (const auto target_was : readonly_categories) {
     for (const auto source_was : readonly_categories) {
-      if (source_was == category::inline_buffer) continue;
+      if (source_was == string_ownership::inline_buffer) continue;
       CAPTURE(target_was, source_was);
       auto target = make_readonly<C>(target_was, TXT("xyz"));
       const auto source = make_readonly<C>(source_was, fox_text);
-      const bool shares = (source_was == category::static_borrow);
-      const bool is_null = (source_was == category::null_string);
+      const bool shares = (source_was == string_ownership::static_borrow);
+      const bool is_null = (source_was == string_ownership::null_ptr);
       const auto allocated = static_cast<size_t>(!shares && !is_null);
       const auto released =
-          static_cast<size_t>(target_was == category::owned_buffer);
+          static_cast<size_t>(target_was == string_ownership::dynamic_buffer);
 
       const auto counts = counts_in([&] { target = source; });
 
@@ -1310,7 +1336,7 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
       else if (shares)
         CHECK(target.data() == source.data());
       else
-        CHECK(category_of(target) == category::owned_buffer);
+        CHECK(target.ownership() == string_ownership::dynamic_buffer);
     }
   }
   // An empty source that is not null gives the shared empty string in every
@@ -1318,21 +1344,21 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
   for (const auto target_was : readonly_categories) {
     CAPTURE(target_was);
     const auto released =
-        static_cast<size_t>(target_was == category::owned_buffer);
+        static_cast<size_t>(target_was == string_ownership::dynamic_buffer);
     const RS empty{TXT("")};
 
     auto assigned = make_readonly<C>(target_was, TXT("xyz"));
     CHECK(counts_in([&] {
       assigned = empty;
     }) == allocation_counts{0, released});
-    CHECK(category_of(assigned) == category::static_borrow);
+    CHECK(assigned.ownership() == string_ownership::static_borrow);
     CHECK(assigned.data() == RS{}.c_str());
     CHECK(holds(assigned, TXT("")));
 
     auto cleared = make_readonly<C>(target_was, TXT("xyz"));
     CHECK(
         counts_in([&] { cleared.clear(); }) == allocation_counts{0, released});
-    CHECK(category_of(cleared) == category::static_borrow);
+    CHECK(cleared.ownership() == string_ownership::static_borrow);
     CHECK(cleared.data() == RS{}.c_str());
 
     auto by_assign = make_readonly<C>(target_was, TXT("xyz"));
@@ -1346,8 +1372,8 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
     CAPTURE(source_was);
     const auto source = make_readonly<C>(source_was, TXT("abc"));
     const RS copy{source};
-    CHECK(category_of(copy) ==
-          expected_for_short(category::null_string, source_was));
+    CHECK(copy.ownership() ==
+          expected_for_short(string_ownership::null_ptr, source_was));
     CHECK(copy.same(source));
   }
   // A string assigned to itself is untouched, and an Unchecked one is not
@@ -1359,7 +1385,7 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
     const auto* const data = ro.data();
     CHECK(counts_in([&] { ro = same_string; }) == allocation_counts{0, 0});
     CHECK(ro.data() == data);
-    CHECK(category_of(ro) == where);
+    CHECK(ro.ownership() == where);
   }
   // A short value lands in a dynamic buffer after `clear`, and in the
   // inline buffer after `reset`.
@@ -1368,11 +1394,11 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
     RS cleared{TXT("xyz")};
     cleared.clear();
     cleared = source;
-    CHECK(category_of(cleared) == category::owned_buffer);
+    CHECK(cleared.ownership() == string_ownership::dynamic_buffer);
     RS reset{fox};
     reset.reset();
     reset = source;
-    CHECK(category_of(reset) == category::inline_buffer);
+    CHECK(reset.ownership() == string_ownership::inline_buffer);
   }
   // The three ways to ask for the inline buffer back.
   if (true) {
@@ -1380,13 +1406,13 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
     RS by_reset{fox};
     by_reset.reset();
     by_reset = source;
-    CHECK(category_of(by_reset) == category::inline_buffer);
+    CHECK(by_reset.ownership() == string_ownership::inline_buffer);
     RS by_move{fox};
     by_move = RS{TXT("abc")};
-    CHECK(category_of(by_move) == category::inline_buffer);
+    CHECK(by_move.ownership() == string_ownership::inline_buffer);
     RS by_temporary{fox};
     by_temporary = RS{source};
-    CHECK(category_of(by_temporary) == category::inline_buffer);
+    CHECK(by_temporary.ownership() == string_ownership::inline_buffer);
   }
 }
 
@@ -1400,7 +1426,7 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
   // Every cell of the table in section 6.
   for (const auto target_was : flexi_categories) {
     CAPTURE(target_was);
-    const bool was_owned = (target_was == category::owned_buffer);
+    const bool was_owned = (target_was == string_ownership::dynamic_buffer);
     const auto released = static_cast<size_t>(was_owned);
 
     // A null source.
@@ -1416,8 +1442,9 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
     target = make_flexi<C>(target_was, TXT("xyz"));
     const auto* const data = target.data();
     CHECK(counts_in([&] { target = small; }) == allocation_counts{0, 0});
-    CHECK(category_of(target) ==
-          (was_owned ? category::owned_buffer : category::inline_buffer));
+    CHECK(target.ownership() ==
+          (was_owned ? string_ownership::dynamic_buffer
+                     : string_ownership::inline_buffer));
     if (was_owned) CHECK(target.data() == data);
     CHECK(holds(target, TXT("abc")));
 
@@ -1426,7 +1453,7 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
     target = make_flexi<C>(target_was, TXT("xyz"));
     CHECK(
         counts_in([&] { target = large; }) == allocation_counts{1, released});
-    CHECK(category_of(target) == category::owned_buffer);
+    CHECK(target.ownership() == string_ownership::dynamic_buffer);
     CHECK(target.data() != large.data());
     CHECK(holds(target, fox));
     CHECK(holds(large, fox));
@@ -1452,22 +1479,23 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
   }
   // Copying a short value out of a dynamic buffer goes inline.
   if (true) {
-    const auto source = make_flexi<C>(category::owned_buffer, TXT("abc"));
+    const auto source =
+        make_flexi<C>(string_ownership::dynamic_buffer, TXT("abc"));
     const FS copy{source};
-    CHECK(category_of(copy) == category::inline_buffer);
+    CHECK(copy.ownership() == string_ownership::inline_buffer);
     FS assigned;
     assigned = source;
-    CHECK(category_of(assigned) == category::inline_buffer);
+    CHECK(assigned.ownership() == string_ownership::inline_buffer);
   }
   // Assignment from a `readonly_string` copies the characters, whatever its
   // category and whether or not it is an rvalue, and follows the same table.
   for (const auto source_was : readonly_categories) {
     CAPTURE(source_was);
     const auto* const text =
-        (source_was == category::inline_buffer)
+        (source_was == string_ownership::inline_buffer)
             ? TXT("abc")
             : TXT("the quick brown fox jumps");
-    const bool is_null = (source_was == category::null_string);
+    const bool is_null = (source_was == string_ownership::null_ptr);
     auto source = make_readonly<C>(source_was, text);
     const auto* const source_data = source.data();
 
@@ -1477,7 +1505,7 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
     const auto fresh_allocations = allocations_in([&] { fresh = source; });
     CHECK(fresh.same(source));
     CHECK(source.data() == source_data);
-    CHECK(category_of(source) == source_was);
+    CHECK(source.ownership() == source_was);
     if (!is_null) {
       CHECK(fresh.data() != source_data);
       CHECK(fresh.is_inline_buffer() == (fresh.size() <= 3));
@@ -1496,7 +1524,7 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
     // From an rvalue, which gives up nothing but is left null, as by any move.
     FS from_rvalue{make_text<C>(100)};
     const auto source_released =
-        static_cast<size_t>(source_was == category::owned_buffer);
+        static_cast<size_t>(source_was == string_ownership::dynamic_buffer);
     CHECK(counts_in([&] {
       from_rvalue = std::move(source);
     }) == allocation_counts{0, source_released + released});
@@ -1562,7 +1590,7 @@ TEMPLATE_TEST_CASE("Dynamic buffer mode", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(fs.is_inline_buffer());
     CHECK(holds(fs, TXT("abc")));
 
-    auto rs = make_readonly<C>(category::owned_buffer, TXT("abc"));
+    auto rs = make_readonly<C>(string_ownership::dynamic_buffer, TXT("abc"));
     CHECK(counts_in([&] { rs.shrink_to_fit(); }) == allocation_counts{0, 1});
     CHECK(rs.is_inline_buffer());
     CHECK(holds(rs, TXT("abc")));
@@ -1589,13 +1617,13 @@ TEMPLATE_TEST_CASE("Dynamic buffer mode", "[FlexiStringTest]", STRING_CHARS) {
   // buffer already fits.
   if (true) {
     for (const auto where : readonly_categories) {
-      if (where == category::owned_buffer) continue;
+      if (where == string_ownership::dynamic_buffer) continue;
       CAPTURE(where);
       auto rs = make_readonly<C>(where, TXT("abc"));
       const auto* const data = rs.data();
       CHECK(counts_in([&] { rs.shrink_to_fit(); }) == none);
       CHECK(rs.data() == data);
-      CHECK(category_of(rs) == where);
+      CHECK(rs.ownership() == where);
     }
     FS snug{fox};
     const auto* const data = snug.data();
@@ -1622,10 +1650,64 @@ TEMPLATE_TEST_CASE("Dynamic buffer mode", "[FlexiStringTest]", STRING_CHARS) {
     for (const auto where : readonly_categories) {
       CAPTURE(where);
       const auto released =
-          static_cast<size_t>(where == category::owned_buffer);
+          static_cast<size_t>(where == string_ownership::dynamic_buffer);
       std::optional<RS> rs{make_readonly<C>(where, TXT("abc"))};
       CHECK(counts_in([&] { rs.reset(); }) == allocation_counts{0, released});
     }
+  }
+}
+
+// The stream functions read into the buffer that a string already has.
+TEST_CASE("Stream extraction into a buffer", "[FlexiStringTest]") {
+  const allocation_counts none{0, 0};
+
+  // A string in dynamic mode keeps its buffer, and a line that fits it costs
+  // no allocation.
+  if (true) {
+    flexi_string s{reserve_capacity(100)};
+    const auto* const data = s.data();
+    std::istringstream in{"the quick brown fox\njumps over\nthe lazy dog"};
+    CHECK(counts_in([&] { getline(in, s); }) == none);
+    CHECK(holds(s, "the quick brown fox"));
+    CHECK(s.data() == data);
+    CHECK(counts_in([&] { in >> s; }) == none);
+    CHECK(holds(s, "jumps"));
+    CHECK(s.data() == data);
+    CHECK(s.capacity() == 100);
+  }
+  // A null string becomes empty even when the line is empty, and a short
+  // line lands in the inline buffer.
+  if (true) {
+    flexi_string s;
+    std::istringstream in{"\nabc\n"};
+    getline(in, s);
+    CHECK_FALSE(s.null());
+    CHECK(s.empty());
+    CHECK(counts_in([&] { getline(in, s); }) == none);
+    CHECK(holds(s, "abc"));
+    CHECK(s.is_inline_buffer());
+  }
+  // A line longer than the buffer grows it, and every character arrives.
+  if (true) {
+    const std::string line(1000, 'x');
+    flexi_string s;
+    std::istringstream in{line + "\nrest"};
+    getline(in, s);
+    CHECK(holds(s, line));
+    CHECK(s.is_dynamic_buffer());
+    getline(in, s);
+    CHECK(holds(s, "rest"));
+  }
+  // A stream that has already reported its end leaves the string alone.
+  if (true) {
+    flexi_string s;
+    std::istringstream in{"only"};
+    getline(in, s);
+    CHECK(in.eof());
+    s = "before";
+    getline(in, s);
+    CHECK(in.fail());
+    CHECK(holds(s, "before"));
   }
 }
 
@@ -1741,22 +1823,23 @@ TEMPLATE_TEST_CASE("Promotion", "[FlexiStringTest]", STRING_CHARS) {
   // Run `promote` on a string of each category, and report what it became
   // and whether it kept its value. A call that changes nothing must not
   // allocate or move the value.
-  const auto after = [&](category where, const C* text, auto&& promote) {
-    auto ro = make_readonly<C>(where, text);
-    const auto expected = ro;
-    const auto* const data = ro.data();
-    const auto counts = counts_in([&] { promote(ro); });
-    const auto result = category_of(ro);
-    if (result == where) {
-      CHECK(counts == none);
-      CHECK(ro.data() == data);
-    } else {
-      CHECK(counts.allocations <= 1);
-      CHECK(ro.data() != data);
-    }
-    CHECK(ro.same(expected));
-    return result;
-  };
+  const auto after =
+      [&](string_ownership where, const C* text, auto&& promote) {
+        auto ro = make_readonly<C>(where, text);
+        const auto expected = ro;
+        const auto* const data = ro.data();
+        const auto counts = counts_in([&] { promote(ro); });
+        const auto result = ro.ownership();
+        if (result == where) {
+          CHECK(counts == none);
+          CHECK(ro.data() == data);
+        } else {
+          CHECK(counts.allocations <= 1);
+          CHECK(ro.data() != data);
+        }
+        CHECK(ro.same(expected));
+        return result;
+      };
   const auto promote_unchecked = [](RS& ro) { ro.promote_unchecked(); };
   const auto stabilize_address = [](RS& ro) { ro.stabilize_address(); };
   const auto make_dynamic = [](RS& ro) { ro.make_dynamic(); };
@@ -1764,49 +1847,49 @@ TEMPLATE_TEST_CASE("Promotion", "[FlexiStringTest]", STRING_CHARS) {
   // `promote_unchecked` turns an Unchecked borrow into an owned value and
   // leaves everything else alone.
   if (true) {
-    CHECK(after(category::unchecked_borrow, fox_text, promote_unchecked) ==
-          category::owned_buffer);
-    const auto short_result =
-        after(category::unchecked_borrow, TXT("abc"), promote_unchecked);
-    CHECK(((short_result == category::owned_buffer) ||
-           (short_result == category::inline_buffer)));
-    CHECK(after(category::static_borrow, TXT("abc"), promote_unchecked) ==
-          category::static_borrow);
-    CHECK(after(category::owned_buffer, TXT("abc"), promote_unchecked) ==
-          category::owned_buffer);
-    CHECK(after(category::inline_buffer, TXT("abc"), promote_unchecked) ==
-          category::inline_buffer);
-    CHECK(after(category::null_string, TXT("abc"), promote_unchecked) ==
-          category::null_string);
+    CHECK(after(string_ownership::unchecked_borrow, fox_text,
+              promote_unchecked) == string_ownership::dynamic_buffer);
+    const auto short_result = after(string_ownership::unchecked_borrow,
+        TXT("abc"), promote_unchecked);
+    CHECK(((short_result == string_ownership::dynamic_buffer) ||
+           (short_result == string_ownership::inline_buffer)));
+    CHECK(after(string_ownership::static_borrow, TXT("abc"),
+              promote_unchecked) == string_ownership::static_borrow);
+    CHECK(after(string_ownership::dynamic_buffer, TXT("abc"),
+              promote_unchecked) == string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::inline_buffer, TXT("abc"),
+              promote_unchecked) == string_ownership::inline_buffer);
+    CHECK(after(string_ownership::null_ptr, TXT("abc"), promote_unchecked) ==
+          string_ownership::null_ptr);
   }
   // `stabilize_address` moves an inline value to a dynamic buffer and leaves
   // everything else alone.
   if (true) {
-    CHECK(after(category::inline_buffer, TXT("abc"), stabilize_address) ==
-          category::owned_buffer);
-    CHECK(after(category::unchecked_borrow, TXT("abc"), stabilize_address) ==
-          category::unchecked_borrow);
-    CHECK(after(category::static_borrow, TXT("abc"), stabilize_address) ==
-          category::static_borrow);
-    CHECK(after(category::owned_buffer, TXT("abc"), stabilize_address) ==
-          category::owned_buffer);
-    CHECK(after(category::null_string, TXT("abc"), stabilize_address) ==
-          category::null_string);
+    CHECK(after(string_ownership::inline_buffer, TXT("abc"),
+              stabilize_address) == string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::unchecked_borrow, TXT("abc"),
+              stabilize_address) == string_ownership::unchecked_borrow);
+    CHECK(after(string_ownership::static_borrow, TXT("abc"),
+              stabilize_address) == string_ownership::static_borrow);
+    CHECK(after(string_ownership::dynamic_buffer, TXT("abc"),
+              stabilize_address) == string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::null_ptr, TXT("abc"), stabilize_address) ==
+          string_ownership::null_ptr);
   }
   // `make_dynamic` leaves everything but null in a buffer the string owns.
   if (true) {
-    CHECK(after(category::inline_buffer, TXT("abc"), make_dynamic) ==
-          category::owned_buffer);
-    CHECK(after(category::unchecked_borrow, TXT("abc"), make_dynamic) ==
-          category::owned_buffer);
-    CHECK(after(category::static_borrow, TXT("abc"), make_dynamic) ==
-          category::owned_buffer);
-    CHECK(after(category::static_borrow, fox_text, make_dynamic) ==
-          category::owned_buffer);
-    CHECK(after(category::owned_buffer, TXT("abc"), make_dynamic) ==
-          category::owned_buffer);
-    CHECK(after(category::null_string, TXT("abc"), make_dynamic) ==
-          category::null_string);
+    CHECK(after(string_ownership::inline_buffer, TXT("abc"), make_dynamic) ==
+          string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::unchecked_borrow, TXT("abc"),
+              make_dynamic) == string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::static_borrow, TXT("abc"), make_dynamic) ==
+          string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::static_borrow, fox_text, make_dynamic) ==
+          string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::dynamic_buffer, TXT("abc"), make_dynamic) ==
+          string_ownership::dynamic_buffer);
+    CHECK(after(string_ownership::null_ptr, TXT("abc"), make_dynamic) ==
+          string_ownership::null_ptr);
   }
   // On a `flexi_string`, `promote_unchecked` does nothing and the other two
   // are the same call.
@@ -1831,7 +1914,7 @@ TEMPLATE_TEST_CASE("Promotion", "[FlexiStringTest]", STRING_CHARS) {
     const oracle_of<C> source{TXT("abc")};
     RS key{borrow_unchecked(source)};
     key.promote_unchecked().stabilize_address();
-    CHECK(category_of(key) == category::owned_buffer);
+    CHECK(key.ownership() == string_ownership::dynamic_buffer);
     CHECK(key.data() != source.data());
     const auto* const data = key.data();
     const RS moved{std::move(key)};
@@ -1845,7 +1928,7 @@ TEMPLATE_TEST_CASE("Promotion", "[FlexiStringTest]", STRING_CHARS) {
     numbers.emplace(std::move(key).promote_unchecked(), 1);
     const auto& stored = numbers.begin()->first;
     CHECK(stored.data() != source.data());
-    CHECK(category_of(stored) == category::owned_buffer);
+    CHECK(stored.ownership() == string_ownership::dynamic_buffer);
     CHECK(find_opt(numbers, fox).value_or(-1) == 1);
   }
 }
@@ -1878,7 +1961,7 @@ TEMPLATE_TEST_CASE("Borrowing", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(borrower.data() == source.data());
     CHECK(before.data() != source.data());
     CHECK(after.data() != source.data());
-    CHECK(category_of(before) == category::owned_buffer);
+    CHECK(before.ownership() == string_ownership::dynamic_buffer);
     RS assigned;
     assigned = borrower;
     CHECK(assigned.data() != source.data());
@@ -1890,11 +1973,11 @@ TEMPLATE_TEST_CASE("Borrowing", "[FlexiStringTest]", STRING_CHARS) {
     RS borrower{borrow_unchecked(source)};
     RS moved{std::move(borrower)};
     CHECK(moved.data() == source.data());
-    CHECK(category_of(moved) == category::unchecked_borrow);
+    CHECK(moved.ownership() == string_ownership::unchecked_borrow);
     RS assigned;
     assigned = std::move(moved);
     CHECK(assigned.data() == source.data());
-    CHECK(category_of(assigned) == category::unchecked_borrow);
+    CHECK(assigned.ownership() == string_ownership::unchecked_borrow);
   }
   // A copy of a Static borrow shares the buffer.
   if (true) {
@@ -2263,7 +2346,7 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     RS third;
     CHECK(counts_in([&] { (void)third.attach(second.detach()); }) == none);
     CHECK(third.data() == data);
-    CHECK(category_of(third) == category::owned_buffer);
+    CHECK(third.ownership() == string_ownership::dynamic_buffer);
     CHECK(holds(third, fox));
     string_buffer<const C> last = third.detach();
     CHECK(last.data.get() == data);
@@ -2285,10 +2368,10 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
   // attached in place.
   if (true) {
     for (const auto where : readonly_categories) {
-      if (where == category::null_string) continue;
+      if (where == string_ownership::null_ptr) continue;
       CAPTURE(where);
       auto source = make_readonly<C>(where, TXT("a"));
-      const bool owned = (where == category::owned_buffer);
+      const bool owned = (where == string_ownership::dynamic_buffer);
       string_buffer<const C> buffer;
       CHECK(allocations_in([&] {
         buffer = source.detach();
@@ -2433,7 +2516,7 @@ TEMPLATE_TEST_CASE("Exception safety", "[FlexiStringTest]", STRING_CHARS) {
     const auto before = s;
     const auto* const data = s.data();
     const auto capacity = s.capacity();
-    const auto where = category_of(s);
+    const auto where = s.ownership();
     bool threw{};
     if (true) {
       const allocation_failure failure;
@@ -2445,7 +2528,7 @@ TEMPLATE_TEST_CASE("Exception safety", "[FlexiStringTest]", STRING_CHARS) {
       }
     }
     return threw && s.same(before) && (s.data() == data) &&
-           (s.capacity() == capacity) && (category_of(s) == where);
+           (s.capacity() == capacity) && (s.ownership() == where);
   };
 
   // Growth.
@@ -2481,9 +2564,11 @@ TEMPLATE_TEST_CASE("Exception safety", "[FlexiStringTest]", STRING_CHARS) {
   }
   // Promotion.
   if (true) {
-    auto unchecked = make_readonly<C>(category::unchecked_borrow, fox_text);
-    auto borrowed = make_readonly<C>(category::static_borrow, fox_text);
-    auto small = make_readonly<C>(category::inline_buffer, TXT("abc"));
+    auto unchecked =
+        make_readonly<C>(string_ownership::unchecked_borrow, fox_text);
+    auto borrowed =
+        make_readonly<C>(string_ownership::static_borrow, fox_text);
+    auto small = make_readonly<C>(string_ownership::inline_buffer, TXT("abc"));
     CHECK(fails_cleanly(unchecked, [](RS& s) { s.promote_unchecked(); }));
     CHECK(fails_cleanly(unchecked, [](RS& s) { s.make_dynamic(); }));
     CHECK(fails_cleanly(borrowed, [](RS& s) { s.make_dynamic(); }));
@@ -2494,9 +2579,11 @@ TEMPLATE_TEST_CASE("Exception safety", "[FlexiStringTest]", STRING_CHARS) {
   }
   // `detach` from a string that owns no buffer.
   if (true) {
-    auto small = make_readonly<C>(category::inline_buffer, TXT("abc"));
-    auto borrowed = make_readonly<C>(category::static_borrow, fox_text);
-    auto unchecked = make_readonly<C>(category::unchecked_borrow, fox_text);
+    auto small = make_readonly<C>(string_ownership::inline_buffer, TXT("abc"));
+    auto borrowed =
+        make_readonly<C>(string_ownership::static_borrow, fox_text);
+    auto unchecked =
+        make_readonly<C>(string_ownership::unchecked_borrow, fox_text);
     CHECK(fails_cleanly(small, [](RS& s) { (void)s.detach(); }));
     CHECK(fails_cleanly(borrowed, [](RS& s) { (void)s.detach(); }));
     CHECK(fails_cleanly(unchecked, [](RS& s) { (void)s.detach(); }));
@@ -2824,7 +2911,7 @@ TEMPLATE_TEST_CASE("Constant evaluation", "[FlexiStringTest]", STRING_CHARS) {
     static_assert(null_constant.null());
     static_assert(null_mutable_constant.null());
     static_assert(wide_constant.size() == 15);
-    CHECK(category_of(static_constant) == category::static_borrow);
+    CHECK(static_constant.ownership() == string_ownership::static_borrow);
 
     constexpr RS local = borrow_static(large);
     constexpr RS null_local;
@@ -2835,7 +2922,7 @@ TEMPLATE_TEST_CASE("Constant evaluation", "[FlexiStringTest]", STRING_CHARS) {
     static_assert(null_local.null());
     static_assert(null_mutable_local.null());
     static_assert(static_local == small);
-    CHECK(category_of(local) == category::static_borrow);
+    CHECK(local.ownership() == string_ownership::static_borrow);
     CHECK(local.data() == large);
   }
   // A function that builds, copies and returns strings gives the same

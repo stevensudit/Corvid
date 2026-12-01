@@ -191,7 +191,7 @@ concept CharArray =
 // `T` must be implicitly convertible to `std::basic_string_view<C>`.
 template<typename T, typename C>
 concept BasicStringViewConvertible =
-    std::is_convertible_v<T, std::basic_string_view<C>> && (!NullPtr<T>);
+    std::is_convertible_v<T, std::basic_string_view<C>>;
 
 // `T` must be implicitly convertible to `std::string_view`.
 template<typename T>

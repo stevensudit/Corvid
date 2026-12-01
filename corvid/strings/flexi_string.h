@@ -25,6 +25,7 @@
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <ios>
 #include <istream>
 #include <iterator>
 #include <limits>
@@ -36,6 +37,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -123,6 +125,23 @@ struct flexi_string_policy {
 };
 
 inline constexpr flexi_string_policy flexi_string_policy::basic{};
+
+#pragma endregion
+#pragma region string_ownership
+
+// The state of a string, which says where its characters are and whether the
+// string owns them.
+//
+// These are the five states that the `basic_flexi_string` comment describes,
+// and `ownership` returns the current one. A `flexi_string` is never in
+// either of the borrowing states.
+enum class string_ownership : uint8_t {
+  null_ptr,
+  static_borrow,
+  unchecked_borrow,
+  inline_buffer,
+  dynamic_buffer
+};
 
 #pragma endregion
 #pragma region Forward declarations
@@ -230,6 +249,11 @@ struct string_buffer {
 #pragma endregion
 #pragma region Borrowing
 
+namespace details {
+
+// Which promise a borrow comes with.
+enum class borrow_type : uint8_t { unchecked_borrow, static_borrow };
+
 // The text that `borrow_static` returns, which a `readonly_string` may share
 // forever.
 template<CharType CharT>
@@ -244,6 +268,8 @@ struct unchecked_borrow {
   basic_cstring_view<std::basic_string_view<CharT>> text;
 };
 
+} // namespace details
+
 // `borrow_static` asks a `readonly_string` to share `source` without copying
 // it, on the caller's promise that the characters never change and outlive
 // every copy of the string.
@@ -254,17 +280,17 @@ struct unchecked_borrow {
 //
 //   m.emplace(borrow_static(interned_name), value);
 template<CharType CharT>
-[[nodiscard]] constexpr static_borrow<CharT>
+[[nodiscard]] constexpr details::static_borrow<CharT>
 borrow_static(const CharT* source) {
   return {basic_cstring_view<std::basic_string_view<CharT>>{source}};
 }
 template<CharType CharT>
-[[nodiscard]] constexpr static_borrow<CharT> borrow_static(
+[[nodiscard]] constexpr details::static_borrow<CharT> borrow_static(
     basic_cstring_view<std::basic_string_view<CharT>> source) noexcept {
   return {source};
 }
 template<CharType CharT, typename Alloc>
-[[nodiscard]] constexpr static_borrow<CharT>
+[[nodiscard]] constexpr details::static_borrow<CharT>
 borrow_static(const std::basic_string<CharT, std::char_traits<CharT>, Alloc>&
         source) noexcept {
   return {basic_cstring_view<std::basic_string_view<CharT>>{source}};
@@ -273,7 +299,7 @@ template<CharType CharT, typename Alloc>
 void borrow_static(
     std::basic_string<CharT, std::char_traits<CharT>, Alloc>&&) = delete;
 template<typename CharT, flexi_string_policy Policy>
-[[nodiscard]] constexpr static_borrow<std::remove_const_t<CharT>>
+[[nodiscard]] constexpr details::static_borrow<std::remove_const_t<CharT>>
 borrow_static(const basic_flexi_string<CharT, Policy>& source) noexcept {
   return {source.c_view()};
 }
@@ -290,17 +316,17 @@ void borrow_static(basic_flexi_string<CharT, Policy>&&) = delete;
 //
 //   readonly_string key{borrow_unchecked(line)};
 template<CharType CharT>
-[[nodiscard]] constexpr unchecked_borrow<CharT>
+[[nodiscard]] constexpr details::unchecked_borrow<CharT>
 borrow_unchecked(const CharT* source) {
   return {basic_cstring_view<std::basic_string_view<CharT>>{source}};
 }
 template<CharType CharT>
-[[nodiscard]] constexpr unchecked_borrow<CharT> borrow_unchecked(
+[[nodiscard]] constexpr details::unchecked_borrow<CharT> borrow_unchecked(
     basic_cstring_view<std::basic_string_view<CharT>> source) noexcept {
   return {source};
 }
 template<CharType CharT, typename Alloc>
-[[nodiscard]] constexpr unchecked_borrow<CharT> borrow_unchecked(
+[[nodiscard]] constexpr details::unchecked_borrow<CharT> borrow_unchecked(
     const std::basic_string<CharT, std::char_traits<CharT>, Alloc>&
         source) noexcept {
   return {basic_cstring_view<std::basic_string_view<CharT>>{source}};
@@ -309,7 +335,7 @@ template<CharType CharT, typename Alloc>
 void borrow_unchecked(
     std::basic_string<CharT, std::char_traits<CharT>, Alloc>&&) = delete;
 template<typename CharT, flexi_string_policy Policy>
-[[nodiscard]] constexpr unchecked_borrow<std::remove_const_t<CharT>>
+[[nodiscard]] constexpr details::unchecked_borrow<std::remove_const_t<CharT>>
 borrow_unchecked(const basic_flexi_string<CharT, Policy>& source) noexcept {
   return {source.c_view()};
 }
@@ -319,17 +345,21 @@ void borrow_unchecked(basic_flexi_string<CharT, Policy>&&) = delete;
 #pragma endregion
 #pragma region reserve_capacity
 
+namespace details {
+
 // What `reserve_capacity` returns.
 struct capacity_request {
   size_t capacity{};
 };
+
+} // namespace details
 
 // `reserve_capacity` asks a `flexi_string` constructor for an empty string
 // with room for `capacity` characters, as default construction followed by
 // `reserve` would give.
 //
 //   flexi_string s{reserve_capacity(256)};
-[[nodiscard]] constexpr capacity_request reserve_capacity(
+[[nodiscard]] constexpr details::capacity_request reserve_capacity(
     size_t capacity) noexcept {
   return {capacity};
 }
@@ -348,6 +378,12 @@ namespace details {
 // It answers questions about the state and moves between states. It never
 // allocates, frees or checks, and it is the only code that names the fields.
 //
+// It is a representation and not an owner, which is a deliberate departure
+// from resource acquisition is initialization (RAII). Its destructor frees
+// nothing, and a state that it leaves is forgotten, not released. The
+// `basic_flexi_string` that holds it owns the buffer and frees it, whatever
+// the representation.
+//
 // The pointer is null for a null string and points at `buf_` in inline mode.
 // Otherwise `cap_` is 0 for a Static borrow, 1 for an Unchecked one, and the
 // capacity of an owned buffer, which is therefore at least 2.
@@ -359,6 +395,7 @@ class flexi_string_storage {
 public:
   using value_type = std::remove_const_t<CharT>;
   using traits_type = std::char_traits<value_type>;
+  using view_t = std::basic_string_view<value_type>;
 
   constexpr flexi_string_storage() noexcept : cap_{} {}
 
@@ -387,8 +424,26 @@ public:
     return ptr_ && !is_inline() && (cap_ < min_owned_capacity);
   }
 
+  [[nodiscard]] constexpr string_ownership ownership() const noexcept {
+    if (!ptr_) return string_ownership::null_ptr;
+    if (is_inline()) return string_ownership::inline_buffer;
+    if (cap_ == static_borrow_flag) return string_ownership::static_borrow;
+    if (cap_ == unchecked_borrow_flag)
+      return string_ownership::unchecked_borrow;
+    return string_ownership::dynamic_buffer;
+  }
+
   [[nodiscard]] constexpr CharT* data() const noexcept { return ptr_; }
   [[nodiscard]] constexpr size_t size() const noexcept { return size_; }
+
+  // The characters, as a span and as a view, each of which has a null
+  // `data()` for a null string.
+  [[nodiscard]] constexpr std::span<CharT> span() const noexcept {
+    return std::span<CharT>(ptr_, size_);
+  }
+  [[nodiscard]] constexpr view_t view() const noexcept {
+    return view_t(ptr_, size_);
+  }
   [[nodiscard]] constexpr size_t capacity() const noexcept {
     if (is_null()) return 0;
     if (is_inline()) return InlineCapacity;
@@ -433,21 +488,31 @@ public:
     cap_ = capacity;
   }
 
-  // Borrow `text`, as Static when `is_trusted` and as Unchecked otherwise.
+  // Borrow `text`, under the promise that `borrow` names.
+  //
+  // A null `text` gives a null string, and its `size` must be 0.
   constexpr void become_borrowed(const value_type* text, size_t size,
-      bool is_trusted) noexcept
+      borrow_type borrow) noexcept
   requires std::is_const_v<CharT>
   {
-    assert(text);
+    assert(text || !size);
+    if (!text) {
+      become_null();
+      return;
+    }
     ptr_ = text;
     size_ = size;
-    cap_ = is_trusted ? static_borrow_flag : unchecked_borrow_flag;
+    cap_ = (borrow == borrow_type::static_borrow)
+               ? static_borrow_flag
+               : unchecked_borrow_flag;
   }
 
   // Change the size of a string that is inline or owned.
   //
   // The caller writes the terminator.
-  constexpr void set_size(size_t size) noexcept {
+  constexpr void set_size(size_t size) noexcept
+  requires(!std::is_const_v<CharT>)
+  {
     assert(size <= capacity());
     size_ = size;
   }
@@ -469,7 +534,10 @@ public:
       become_owned(other.data(), other.size(), other.capacity());
     } else {
       if constexpr (std::is_const_v<CharT>)
-        become_borrowed(other.data(), other.size(), other.is_static());
+        become_borrowed(other.data(), other.size(),
+            other.is_static()
+                ? borrow_type::static_borrow
+                : borrow_type::unchecked_borrow);
     }
     other.become_null();
   }
@@ -567,6 +635,8 @@ public:
 private:
   using storage_t =
       details::flexi_string_storage<CharT, inline_buffer_capacity>;
+  static_assert(storage_t::min_owned_capacity <= inline_buffer_capacity + 1,
+      "a buffer too small to be owned must fit the inline buffer");
 
   // Private access between the two families and between policies.
   template<typename OtherCharT, flexi_string_policy OtherPolicy>
@@ -616,7 +686,9 @@ public:
 
   // From a terminated string.
   //
-  // A null pointer gives a null string.
+  // A null pointer gives a null string. It is explicit for a
+  // `readonly_string`, which could have borrowed the text, so that the call
+  // site shows the copy.
   constexpr explicit(is_readonly) basic_flexi_string(const value_type* text) {
     do_assign(do_get_as_source(text));
   }
@@ -671,21 +743,23 @@ public:
   //
   // A null source gives a null string.
   // NOLINTBEGIN(google-explicit-constructor)
-  constexpr basic_flexi_string(static_borrow<value_type> source) noexcept
+  constexpr basic_flexi_string(
+      details::static_borrow<value_type> source) noexcept
   requires is_readonly
   {
-    if (!source.text.null())
-      st_.become_borrowed(source.text.c_str(), source.text.size(), true);
+    st_.become_borrowed(source.text.data(), source.text.size(),
+        details::borrow_type::static_borrow);
   }
-  constexpr basic_flexi_string(unchecked_borrow<value_type> source) noexcept
+  constexpr basic_flexi_string(
+      details::unchecked_borrow<value_type> source) noexcept
   requires is_readonly
   {
-    if (!source.text.null())
-      st_.become_borrowed(source.text.c_str(), source.text.size(), false);
+    st_.become_borrowed(source.text.data(), source.text.size(),
+        details::borrow_type::unchecked_borrow);
   }
 
   // Empty, with room for the requested number of characters.
-  constexpr basic_flexi_string(capacity_request request)
+  constexpr basic_flexi_string(details::capacity_request request)
   requires(!is_readonly)
   {
     reserve(request.capacity);
@@ -715,8 +789,8 @@ public:
   // enough, and a `readonly_string` stores it as a new value. Assignment of a
   // string to itself does nothing.
   constexpr basic_flexi_string& operator=(const basic_flexi_string& other) {
-    if (this != &other) do_copy(other);
-    return *this;
+    if (this == &other) return *this;
+    return do_copy(other);
   }
 
   // Move assignment.
@@ -728,7 +802,7 @@ public:
   constexpr basic_flexi_string& operator=(
       basic_flexi_string&& other) noexcept {
     if (this == &other) return *this;
-    assert(!other.borrows_from(*this));
+    assert(!other.does_borrow_from(*this));
     do_release();
     st_.take(other.st_);
     return *this;
@@ -781,65 +855,57 @@ public:
     return *this = std::move(other);
   }
   constexpr basic_flexi_string& assign(const value_type* text) {
-    do_assign(do_get_as_source(text));
-    return *this;
+    return do_assign(do_get_as_source(text));
   }
   constexpr basic_flexi_string& assign(const value_type* text, size_t count) {
-    do_assign(do_get_as_source(text, count));
-    return *this;
+    return do_assign(do_get_as_source(text, count));
   }
   constexpr basic_flexi_string& assign(size_t count, value_type ch) {
-    do_assign_fill(count, ch);
-    return *this;
+    return do_assign_fill(count, ch);
   }
   template<std::input_iterator It>
   constexpr basic_flexi_string& assign(It first, It last) {
     if constexpr (is_contiguous_source<It>) {
-      do_assign(
+      return do_assign(
           view_t(std::to_address(first), static_cast<size_t>(last - first)));
     } else {
       const std::basic_string<value_type> gathered(first, last);
-      do_assign(view_t{gathered});
+      return do_assign(view_t{gathered});
     }
-    return *this;
   }
   constexpr basic_flexi_string& assign(
       std::initializer_list<value_type> chars) {
-    do_assign(view_t(chars.begin(), chars.size()));
-    return *this;
+    return do_assign(view_t(chars.begin(), chars.size()));
   }
   template<typename T>
   requires details::StringViewLike<T, value_type>
   constexpr basic_flexi_string& assign(const T& text) {
-    do_assign(do_get_as_source(text));
-    return *this;
+    return do_assign(do_get_as_source(text));
   }
   template<typename T>
   requires details::StringViewLike<T, value_type>
   constexpr basic_flexi_string&
   assign(const T& text, size_t pos, size_t count = npos) {
-    do_assign(do_get_as_source(text).substr(pos, count));
-    return *this;
+    return do_assign(do_get_as_source(text).substr(pos, count));
   }
   template<std::ranges::input_range R>
   requires std::convertible_to<std::ranges::range_reference_t<R>, value_type>
   constexpr basic_flexi_string& assign_range(R&& chars) {
     const auto gathered = do_gather(std::forward<R>(chars));
-    do_assign(view_t{gathered});
-    return *this;
+    return do_assign(view_t{gathered});
   }
 
   // Exchange values, buffers included.
   //
   // Neither string may borrow from the inline buffer of the other.
   constexpr void swap(basic_flexi_string& other) noexcept {
-    if (this == &other) return;
-    assert(!other.borrows_from_inline(*this));
-    assert(!borrows_from_inline(other));
-    storage_t held;
-    held.take(st_);
-    st_.take(other.st_);
-    other.st_.take(held);
+    // Check for edge case where one string borrows from the inline buffer of
+    // the other.
+    assert(!other.does_borrow_from_inline(*this));
+    assert(!does_borrow_from_inline(other));
+    basic_flexi_string held{std::move(*this)};
+    *this = std::move(other);
+    other = std::move(held);
   }
   friend constexpr void
   swap(basic_flexi_string& l, basic_flexi_string& r) noexcept {
@@ -854,7 +920,7 @@ public:
 
   // Like `operator==`, but a null string and an empty one differ.
   [[nodiscard]] constexpr bool same(view_t v) const noexcept {
-    return (view() == v) && (null() == !v.data());
+    return c_view().same(v);
   }
 
   // Free the buffer and become null.
@@ -895,6 +961,11 @@ public:
 
 #pragma endregion
 #pragma region Storage queries
+
+  // Which of the ownership states the string is in.
+  [[nodiscard]] constexpr string_ownership ownership() const noexcept {
+    return st_.ownership();
+  }
 
   // Whether the value is in the inline buffer, or in a dynamic buffer that the
   // string owns.
@@ -939,8 +1010,12 @@ public:
     if (pos >= size()) throw std::out_of_range{"flexi_string at"};
     return st_.data()[pos];
   }
-  [[nodiscard]] constexpr CharT& front() noexcept { return (*this)[0]; }
+  [[nodiscard]] constexpr CharT& front() noexcept {
+    assert(!empty());
+    return (*this)[0];
+  }
   [[nodiscard]] constexpr const value_type& front() const noexcept {
+    assert(!empty());
     return (*this)[0];
   }
   [[nodiscard]] constexpr CharT& back() noexcept {
@@ -956,9 +1031,7 @@ public:
 #pragma region Views
 
   // The view of a null string has a null `data()`.
-  [[nodiscard]] constexpr view_t view() const noexcept {
-    return view_t(st_.data(), st_.size());
-  }
+  [[nodiscard]] constexpr view_t view() const noexcept { return st_.view(); }
   // NOLINTNEXTLINE(google-explicit-constructor)
   [[nodiscard]] constexpr operator view_t() const noexcept { return view(); }
 
@@ -1041,12 +1114,12 @@ public:
     if (null() && (count <= inline_buffer_capacity)) {
       st_.become_inline(0)[0] = value_type{};
     } else if (count > capacity()) {
-      auto* const fresh = do_allocate(count);
-      const auto kept = size();
-      do_copy_chars(fresh, st_.data(), kept);
-      fresh[kept] = value_type{};
+      const auto kept = st_.view();
+      auto fresh = do_allocate(count);
+      do_copy_chars(fresh.get(), kept);
+      fresh[kept.size()] = value_type{};
       do_release();
-      st_.become_owned(fresh, kept, count);
+      st_.become_owned(fresh.release(), kept.size(), count);
     }
   }
 
@@ -1057,19 +1130,20 @@ public:
   // A string that owns no dynamic buffer is left alone.
   constexpr void shrink_to_fit() {
     if (!st_.is_owned()) return;
-    const auto count = size();
-    auto* const old = st_.data();
+    const auto old = st_.span();
+    const view_t kept(old.data(), old.size());
+    const auto count = kept.size();
     if (count <= inline_buffer_capacity) {
       auto* const buffer = st_.become_inline(count);
-      do_copy_chars(buffer, old, count);
+      do_copy_chars(buffer, kept);
       buffer[count] = value_type{};
-      delete[] old;
+      do_deallocate(old.data());
     } else if (capacity() / 2 >= count) {
-      auto* const fresh = do_allocate(count);
-      do_copy_chars(fresh, old, count);
+      auto fresh = do_allocate(count);
+      do_copy_chars(fresh.get(), kept);
       fresh[count] = value_type{};
-      st_.become_owned(fresh, count, count);
-      delete[] old;
+      st_.become_owned(fresh.release(), count, count);
+      do_deallocate(old.data());
     }
   }
 
@@ -1081,7 +1155,8 @@ public:
   constexpr void clear() noexcept {
     if constexpr (is_readonly) {
       do_release();
-      st_.become_borrowed(do_get_empty(), 0, true);
+      st_.become_borrowed(do_get_empty(), 0,
+          details::borrow_type::static_borrow);
     } else {
       auto* const buffer = null() ? st_.become_inline(0) : st_.data();
       st_.set_size(0);
@@ -1144,9 +1219,9 @@ public:
   // held.
   //
   // A buffer is adopted in place, so that `data()` is its address, unless it
-  // has fewer than three elements, in which case its contents are copied to
-  // the inline buffer. A null buffer makes the string null. A mutable buffer
-  // need not be terminated. A const one must be.
+  // is too small for the storage to own (see `storage_t`), in which case its
+  // contents are copied to the inline buffer. A null buffer makes the string
+  // null. A mutable buffer need not be terminated. A const one must be.
   //
   // Returns whether nothing had to be copied. Throws `std::invalid_argument`,
   // leaving the buffer with the caller, when it has no room for a terminator
@@ -1256,8 +1331,7 @@ public:
   // Content comparison with anything that converts to a view.
   //
   // Null and empty compare equal.
-  template<typename T>
-  requires std::convertible_to<const T&, view_t>
+  template<BasicStringViewConvertible<value_type> T>
   [[nodiscard]] friend constexpr bool
   operator==(const basic_flexi_string& l, const T& r) {
     const auto lv = l.view();
@@ -1266,12 +1340,11 @@ public:
     // Two views of the same characters are equal without reading them.
     // Constant evaluation cannot compare the addresses of two literals.
     if !consteval {
-      if ((lv.data() == rv.data()) && (lv.size() == rv.size())) return true;
+      if (cview_t::identical(lv, rv)) return true;
     }
     return (lv == rv);
   }
-  template<typename T>
-  requires std::convertible_to<const T&, view_t>
+  template<BasicStringViewConvertible<value_type> T>
   [[nodiscard]] friend constexpr auto
   operator<=>(const basic_flexi_string& l, const T& r) {
     return l.view() <=> do_get_as_source(r);
@@ -1336,8 +1409,7 @@ public:
   constexpr basic_flexi_string& append(size_t count, value_type ch)
   requires(!is_readonly)
   {
-    do_replace_fill(size(), 0, count, ch);
-    return *this;
+    return do_replace_fill(size(), 0, count, ch);
   }
   template<std::input_iterator It>
   requires(!is_readonly)
@@ -1410,8 +1482,7 @@ public:
   requires(!is_readonly)
   {
     do_check_pos(pos, "insert");
-    do_replace_fill(pos, 0, count, ch);
-    return *this;
+    return do_replace_fill(pos, 0, count, ch);
   }
   template<typename T>
   requires details::StringViewLike<T, value_type> && (!is_readonly)
@@ -1468,8 +1539,8 @@ public:
   requires(!is_readonly)
   {
     do_check_pos(pos, "erase");
-    do_replace_fill(pos, std::min(count, size() - pos), 0, value_type{});
-    return *this;
+    return do_replace_fill(pos, std::min(count, size() - pos), 0,
+        value_type{});
   }
   template<details::StringIterator<value_type> At>
   requires(!is_readonly)
@@ -1513,8 +1584,7 @@ public:
   requires(!is_readonly)
   {
     do_check_pos(pos, "replace");
-    do_replace_fill(pos, std::min(count, size() - pos), fill_count, ch);
-    return *this;
+    return do_replace_fill(pos, std::min(count, size() - pos), fill_count, ch);
   }
   template<typename T>
   requires details::StringViewLike<T, value_type> && (!is_readonly)
@@ -1551,9 +1621,8 @@ public:
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, size_t fill_count, value_type ch) {
-    do_replace_fill(do_get_pos_from_iter(first),
+    return do_replace_fill(do_get_pos_from_iter(first),
         do_get_count_from_iters(first, last), fill_count, ch);
-    return *this;
   }
   template<details::StringIterator<value_type> First,
       details::StringIterator<value_type> Last, typename T>
@@ -1571,23 +1640,21 @@ public:
     const auto pos = do_get_pos_from_iter(first);
     const auto count = do_get_count_from_iters(first, last);
     if constexpr (is_contiguous_source<It>) {
-      do_replace(pos, count,
+      return do_replace(pos, count,
           view_t(std::to_address(from), static_cast<size_t>(to - from)));
     } else {
       const std::basic_string<value_type> gathered(from, to);
-      do_replace(pos, count, view_t{gathered});
+      return do_replace(pos, count, view_t{gathered});
     }
-    return *this;
   }
   template<details::StringIterator<value_type> First,
       details::StringIterator<value_type> Last>
   requires(!is_readonly)
   constexpr basic_flexi_string&
   replace(First first, Last last, std::initializer_list<value_type> chars) {
-    do_replace(do_get_pos_from_iter(first),
+    return do_replace(do_get_pos_from_iter(first),
         do_get_count_from_iters(first, last),
         view_t(chars.begin(), chars.size()));
-    return *this;
   }
   template<std::ranges::input_range R>
   requires std::convertible_to<std::ranges::range_reference_t<R>,
@@ -1598,8 +1665,7 @@ public:
     const auto pos = do_get_pos_from_iter(first);
     const auto count = do_get_count_from_iters(first, last);
     const auto gathered = do_gather(std::forward<R>(chars));
-    do_replace(pos, count, view_t{gathered});
-    return *this;
+    return do_replace(pos, count, view_t{gathered});
   }
 
 #pragma endregion
@@ -1626,17 +1692,17 @@ public:
   requires(!is_readonly)
   {
     do_check_length(count);
-    const auto kept = std::min(count, size());
     if (null() && (count <= inline_buffer_capacity)) st_.become_inline(0);
-    if (count > capacity()) {
-      const auto fresh_capacity = do_calc_growth(count);
-      auto* const fresh = do_allocate(fresh_capacity);
-      do_copy_chars(fresh, st_.data(), kept);
+    if (const auto old_capacity = capacity(); count > old_capacity) {
+      const auto fresh_capacity = do_calc_growth(old_capacity, count);
+      auto fresh = do_allocate(fresh_capacity);
+      do_copy_chars(fresh.get(), st_.view());
       do_release();
-      st_.become_owned(fresh, count, fresh_capacity);
+      st_.become_owned(fresh.release(), count, fresh_capacity);
     }
+    auto* const buffer = st_.data();
     st_.set_size(count);
-    st_.data()[count] = value_type{};
+    buffer[count] = value_type{};
   }
 
   // The standard's `resize_and_overwrite`.
@@ -1644,14 +1710,16 @@ public:
   // `op` is called with a buffer of `count` characters, of which the first
   // `min(count, size())` are the current ones, and returns the size to keep.
   // It must not throw.
-  template<typename Op>
+  constexpr void resize_and_overwrite(size_t count,
+      std::invocable<value_type*, size_t> auto op)
   requires(!is_readonly)
-  constexpr void resize_and_overwrite(size_t count, Op op) {
+  {
     resize_uninitialized(count);
-    const auto kept = static_cast<size_t>(std::move(op)(st_.data(), count));
+    auto* const buffer = st_.data();
+    const auto kept = static_cast<size_t>(std::move(op)(buffer, count));
     assert(kept <= count);
     st_.set_size(kept);
-    st_.data()[kept] = value_type{};
+    buffer[kept] = value_type{};
   }
 
 #pragma endregion
@@ -1662,14 +1730,13 @@ public:
   //
   // An rvalue `flexi_string` donates its buffer, and a `readonly_string` never
   // does. The result is null only when both operands are.
-  template<typename T>
-  requires std::convertible_to<const T&, view_t>
+  template<BasicStringViewConvertible<value_type> T>
   [[nodiscard]] friend constexpr mutable_t
   operator+(const basic_flexi_string& l, const T& r) {
     return do_join(l.view(), do_get_as_source(r));
   }
-  template<typename T>
-  requires std::convertible_to<const T&, view_t> && (!AnyFlexiString<T>)
+  template<BasicStringViewConvertible<value_type> T>
+  requires(!AnyFlexiString<T>)
   [[nodiscard]] friend constexpr mutable_t
   operator+(const T& l, const basic_flexi_string& r) {
     return do_join(do_get_as_source(l), r.view());
@@ -1682,15 +1749,15 @@ public:
   operator+(value_type l, const basic_flexi_string& r) {
     return do_join(view_t(&l, 1), r.view());
   }
-  template<typename T>
-  requires std::convertible_to<const T&, view_t> && (!is_readonly)
+  template<BasicStringViewConvertible<value_type> T>
+  requires(!is_readonly)
   [[nodiscard]] friend constexpr mutable_t
   operator+(basic_flexi_string&& l, const T& r) {
     l.do_append(do_get_as_source(r));
     return std::move(l);
   }
-  template<typename T>
-  requires std::convertible_to<const T&, view_t> && (!is_readonly)
+  template<BasicStringViewConvertible<value_type> T>
+  requires(!is_readonly)
   [[nodiscard]] friend constexpr mutable_t
   operator+(const T& l, basic_flexi_string&& r) {
     r.do_insert(0, do_get_as_source(l));
@@ -1737,27 +1804,81 @@ public:
   {
     const typename std::basic_istream<value_type>::sentry sentry(is);
     if (!sentry) return is;
-    s.clear();
-    const auto width = is.width();
-    const auto limit = (width > 0) ? static_cast<size_t>(width) : max_size();
-    const auto& classifier =
-        std::use_facet<std::ctype<value_type>>(is.getloc());
     auto state = std::ios_base::goodbit;
-    while (s.size() < limit) {
-      const auto next = is.rdbuf()->sgetc();
-      if (traits_type::eq_int_type(next, traits_type::eof())) {
-        state |= std::ios_base::eofbit;
-        break;
-      }
-      const auto ch = traits_type::to_char_type(next);
-      if (classifier.is(std::ctype_base::space, ch)) break;
-      s.push_back(ch);
-      is.rdbuf()->sbumpc();
+    try {
+      s.clear();
+      const auto width = is.width();
+      const auto limit = (width > 0) ? static_cast<size_t>(width) : max_size();
+      const auto& classifier =
+          std::use_facet<std::ctype<value_type>>(is.getloc());
+      const auto end = do_extract(*is.rdbuf(), s, limit, [&](value_type ch) {
+        return classifier.is(std::ctype_base::space, ch);
+      });
+      if (end == extraction_end::stream_end) state |= std::ios_base::eofbit;
+      if (s.empty()) state |= std::ios_base::failbit;
+    }
+    catch (...) {
+      do_record_input_exception(is);
     }
     is.width(0);
-    if (s.empty()) state |= std::ios_base::failbit;
     is.setstate(state);
     return is;
+  }
+
+  // Extract one line, as `std::getline` does for `std::basic_string`.
+  //
+  // The line ends at `delim`, which is taken from the stream and not stored,
+  // or at the end of the stream. Without a `delim`, it ends at a newline. A
+  // `flexi_string` in dynamic mode reads into the buffer it has. A stream
+  // that is not `good()` on entry leaves the string alone.
+  friend std::basic_istream<value_type>&
+  getline(std::basic_istream<value_type>& is, basic_flexi_string& s,
+      value_type delim)
+  requires(!is_readonly)
+  {
+    const typename std::basic_istream<value_type>::sentry sentry(is, true);
+    if (!sentry) return is;
+    auto state = std::ios_base::goodbit;
+    try {
+      s.clear();
+      auto& source = *is.rdbuf();
+      const auto end = do_extract(source, s, max_size(), [&](value_type ch) {
+        return traits_type::eq(ch, delim);
+      });
+      if (end == extraction_end::stop_character) {
+        source.sbumpc();
+      } else {
+        // A line that could not be taken whole is a failure, and so is one
+        // that ends the stream without a single character.
+        if (end == extraction_end::stream_end) state |= std::ios_base::eofbit;
+        if ((end == extraction_end::limit) || s.empty())
+          state |= std::ios_base::failbit;
+      }
+    }
+    catch (...) {
+      do_record_input_exception(is);
+    }
+    is.setstate(state);
+    return is;
+  }
+  friend std::basic_istream<value_type>&
+  getline(std::basic_istream<value_type>& is, basic_flexi_string& s)
+  requires(!is_readonly)
+  {
+    return getline(is, s, is.widen('\n'));
+  }
+  friend std::basic_istream<value_type>&
+  getline(std::basic_istream<value_type>&& is, basic_flexi_string& s,
+      value_type delim)
+  requires(!is_readonly)
+  {
+    return getline(is, s, delim);
+  }
+  friend std::basic_istream<value_type>&
+  getline(std::basic_istream<value_type>&& is, basic_flexi_string& s)
+  requires(!is_readonly)
+  {
+    return getline(is, s);
   }
 
 #pragma endregion
@@ -1813,16 +1934,86 @@ private:
     if (pos > size()) throw std::out_of_range{what};
   }
 
+  // Why `do_extract` stopped.
+  enum class extraction_end : uint8_t { stream_end, stop_character, limit };
+
+  // Move characters from `source` to the end of `s`, which must be empty and
+  // not null, until `is_stop` accepts the next one, `limit` of them are
+  // stored, or the source runs out.
+  //
+  // The character that stops the extraction is left in the source. If the
+  // source throws, the characters taken so far are kept.
+  static extraction_end
+  do_extract(std::basic_streambuf<value_type>& source, basic_flexi_string& s,
+      size_t limit, std::predicate<value_type> auto is_stop)
+  requires(!is_readonly)
+  {
+    // The whole capacity is exposed, so that storing a character is one
+    // write, and the size is set once at the end.
+    s.resize_uninitialized(s.capacity());
+    auto* buffer = s.data();
+    auto room = s.size();
+    size_t count = 0;
+    auto end = extraction_end::limit;
+    try {
+      while (count < limit) {
+        const auto next = source.sgetc();
+        if (traits_type::eq_int_type(next, traits_type::eof())) {
+          end = extraction_end::stream_end;
+          break;
+        }
+        const auto ch = traits_type::to_char_type(next);
+        if (is_stop(ch)) {
+          end = extraction_end::stop_character;
+          break;
+        }
+        if (count == room) {
+          // Asking for one more character grows the buffer by the usual
+          // factor, and all of the new capacity is then exposed.
+          s.resize_uninitialized(count + 1);
+          s.resize_uninitialized(s.capacity());
+          buffer = s.data();
+          room = s.size();
+        }
+        buffer[count++] = ch;
+        source.sbumpc();
+      }
+    }
+    catch (...) {
+      s.resize_uninitialized(count);
+      throw;
+    }
+    s.resize_uninitialized(count);
+    return end;
+  }
+
+  // Record an exception that an input function caught, as the standard asks
+  // of one, by setting `badbit` and rethrowing only when the stream's
+  // exception mask includes it.
+  //
+  // It must be called from the handler that caught the exception.
+  static void do_record_input_exception(std::basic_istream<value_type>& is) {
+    // `setstate` throws when the mask includes `badbit`, and the exception to
+    // rethrow is the one already caught, not that one.
+    try {
+      is.setstate(std::ios_base::badbit);
+    }
+    // NOLINTNEXTLINE(bugprone-empty-catch)
+    catch (...) {
+    }
+    if (is.exceptions() & std::ios_base::badbit) throw;
+  }
+
   // Copy, shift or fill characters.
   //
-  // A count of 0 is allowed with any pointers, null ones included.
-  static constexpr void
-  do_copy_chars(value_type* to, const value_type* from, size_t count) {
+  // Nothing is read or written when there are no characters, so the pointers
+  // may then be anything, null included.
+  static constexpr void do_copy_chars(value_type* to, view_t from) {
     // gcc -Wrestrict: false positive on a path it invents through the
     // self-overlap branch of `do_replace`.
     PRAGMA_GCC_DIAG(push)
     PRAGMA_GCC_IGNORED("-Wrestrict")
-    if (count) traits_type::copy(to, from, count);
+    if (!from.empty()) traits_type::copy(to, from.data(), from.size());
     PRAGMA_GCC_DIAG(pop)
   }
   static constexpr void
@@ -1834,10 +2025,22 @@ private:
     if (count) traits_type::assign(to, count, ch);
   }
 
-  // Allocate a buffer with room for `capacity` characters and a terminator.
-  [[nodiscard]] static constexpr value_type* do_allocate(size_t capacity) {
+  // Allocate a buffer with room for `capacity` characters and a terminator,
+  // none of them initialized.
+  [[nodiscard]] static constexpr std::unique_ptr<value_type[]> do_allocate(
+      size_t capacity) {
     do_check_length(capacity);
-    return new value_type[capacity + 1];
+    return std::make_unique_for_overwrite<value_type[]>(capacity + 1);
+  }
+
+  // Free a buffer that `do_allocate` returned and the caller has released.
+  static constexpr void do_deallocate(const value_type* buffer) noexcept {
+    // gcc -Wfree-nonheap-object: false positive, since a borrowed string is
+    // never owned.
+    PRAGMA_GCC_DIAG(push)
+    PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
+    delete[] buffer;
+    PRAGMA_GCC_DIAG(pop)
   }
 
   // Free the dynamic buffer, if the string owns one, without changing the
@@ -1845,18 +2048,13 @@ private:
   //
   // The caller moves to a new state next.
   constexpr void do_release() noexcept {
-    // gcc -Wfree-nonheap-object: false positive, since a borrowed string is
-    // never owned.
-    PRAGMA_GCC_DIAG(push)
-    PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
-    if (st_.is_owned()) delete[] st_.data();
-    PRAGMA_GCC_DIAG(pop)
+    if (st_.is_owned()) do_deallocate(st_.data());
   }
 
-  // The capacity for a new dynamic buffer that must hold `needed`
-  // characters, which is at least twice the current capacity.
-  [[nodiscard]] constexpr size_t do_calc_growth(size_t needed) const noexcept {
-    const auto current = capacity();
+  // The capacity for a new dynamic buffer that must hold `needed` characters
+  // in place of one of capacity `current`, which is at least twice `current`.
+  [[nodiscard]] static constexpr size_t
+  do_calc_growth(size_t current, size_t needed) noexcept {
     const auto doubled =
         (current > max_size() / 2) ? max_size() : (2 * current);
     return std::max({needed, doubled, do_calc_min_owned_capacity()});
@@ -1907,37 +2105,42 @@ private:
   }
 
   // Replace the value with a copy of `other`'s, as copy assignment does.
-  constexpr void do_copy(const basic_flexi_string& other) {
+  constexpr basic_flexi_string& do_copy(const basic_flexi_string& other) {
     if constexpr (is_readonly) {
       if (other.st_.is_static()) {
         do_release();
-        st_.become_borrowed(other.data(), other.size(), true);
-        return;
+        st_.become_borrowed(other.data(), other.size(),
+            details::borrow_type::static_borrow);
+        return *this;
       }
     }
-    do_assign(other.view());
+    return do_assign(other.view());
   }
 
   // Replace the value with a copy of `text`, or with null when `text` has a
   // null `data()`.
-  constexpr void do_assign(view_t text) {
+  constexpr basic_flexi_string& do_assign(view_t text) {
     if (!text.data()) {
       reset();
-    } else if constexpr (is_readonly) {
-      do_store(text.size(), [&](value_type* to) {
+      return *this;
+    }
+    if constexpr (is_readonly) {
+      return do_store(text.size(), [&](value_type* to) {
         do_move_chars(to, text.data(), text.size());
       });
     } else {
-      do_replace(0, size(), text);
+      return do_replace(0, size(), text);
     }
   }
 
   // Replace the value with `count` copies of `ch`.
-  constexpr void do_assign_fill(size_t count, value_type ch) {
+  constexpr basic_flexi_string& do_assign_fill(size_t count, value_type ch) {
     if constexpr (is_readonly) {
-      do_store(count, [&](value_type* to) { do_fill_chars(to, count, ch); });
+      return do_store(count, [&](value_type* to) {
+        do_fill_chars(to, count, ch);
+      });
     } else {
-      do_replace_fill(0, size(), count, ch);
+      return do_replace_fill(0, size(), count, ch);
     }
   }
 
@@ -1948,13 +2151,14 @@ private:
   // value goes to the inline buffer when it fits and the string is null or
   // already inline, and to a fresh dynamic buffer otherwise. `write` may read
   // from the string's current value, which is released only afterwards.
-  template<typename Write>
-  constexpr void do_store(size_t count, Write&& write)
+  constexpr basic_flexi_string&
+  do_store(size_t count, std::invocable<value_type*> auto&& write)
   requires is_readonly
   {
     if (!count) {
       do_release();
-      st_.become_borrowed(do_get_empty(), 0, true);
+      st_.become_borrowed(do_get_empty(), 0,
+          details::borrow_type::static_borrow);
     } else if ((st_.is_null() || st_.is_inline()) &&
                (count <= inline_buffer_capacity))
     {
@@ -1964,23 +2168,25 @@ private:
     } else {
       const auto fresh_capacity =
           std::max(count, do_calc_min_owned_capacity());
-      auto* const fresh = do_allocate(fresh_capacity);
-      write(fresh);
+      auto fresh = do_allocate(fresh_capacity);
+      write(fresh.get());
       fresh[count] = value_type{};
       do_release();
-      st_.become_owned(fresh, count, fresh_capacity);
+      st_.become_owned(fresh.release(), count, fresh_capacity);
     }
+    return *this;
   }
 
   // Copy a value that is inline or borrowed into a dynamic buffer that the
   // string owns.
   constexpr void do_make_owned() {
-    const auto count = size();
+    const auto kept = st_.view();
+    const auto count = kept.size();
     const auto fresh_capacity = std::max(count, do_calc_min_owned_capacity());
-    auto* const fresh = do_allocate(fresh_capacity);
-    do_copy_chars(fresh, st_.data(), count);
+    auto fresh = do_allocate(fresh_capacity);
+    do_copy_chars(fresh.get(), kept);
     fresh[count] = value_type{};
-    st_.become_owned(fresh, count, fresh_capacity);
+    st_.become_owned(fresh.release(), count, fresh_capacity);
   }
 
   // The worker for `attach`.
@@ -1999,13 +2205,11 @@ private:
         throw std::invalid_argument{"string_buffer is not terminated"};
     }
 
-    // A buffer of one or two elements is too small to be owned, so its
-    // character, if it has one, is copied.
+    // A buffer too small for the storage to own has its characters copied.
     if (buffer.buffer_size <= storage_t::min_owned_capacity) {
-      const auto ch = count ? buffer.data[0] : value_type{};
       do_release();
       auto* const inline_buffer = st_.become_inline(count);
-      inline_buffer[0] = ch;
+      do_copy_chars(inline_buffer, view_t(buffer.data.get(), count));
       inline_buffer[count] = value_type{};
       buffer.data.reset();
       return false;
@@ -2045,8 +2249,7 @@ private:
   requires(!is_readonly)
   {
     do_check_pos(pos, "replace");
-    do_replace(pos, std::min(count, size() - pos), text);
-    return *this;
+    return do_replace(pos, std::min(count, size() - pos), text);
   }
 
   // Leave a null string that is about to hold `count` characters in inline
@@ -2056,11 +2259,11 @@ private:
       st_.become_inline(0)[0] = value_type{};
   }
 
-  // The size after `removed` characters give way to `added`, which must be
-  // one the string can have.
-  [[nodiscard]] constexpr size_t
-  do_calc_new_size(size_t removed, size_t added) const {
-    const auto kept = size() - removed;
+  // The size after `removed` of `old_size` characters give way to `added`,
+  // which must be one the string can have.
+  [[nodiscard]] static constexpr size_t
+  do_calc_new_size(size_t old_size, size_t removed, size_t added) {
+    const auto kept = old_size - removed;
     if (added > max_size() - kept)
       throw std::length_error{"flexi_string length"};
     return kept + added;
@@ -2074,45 +2277,48 @@ private:
   // the old one is released.
   //
   // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage)
-  constexpr void do_replace(size_t pos, size_t removed, view_t text)
+  constexpr basic_flexi_string&
+  do_replace(size_t pos, size_t removed, view_t text)
   requires(!is_readonly)
   {
+    // A null string holds nothing, so what is added is all that it will hold.
     const auto added = text.size();
-    const auto old_size = size();
-    const auto new_size = do_calc_new_size(removed, added);
-    const auto tail = old_size - pos - removed;
-    do_leave_null(new_size);
+    do_leave_null(added);
 
-    if (new_size > capacity()) {
-      const auto fresh_capacity = do_calc_growth(new_size);
-      auto* const fresh = do_allocate(fresh_capacity);
-      const auto* const old = st_.data();
-      do_copy_chars(fresh, old, pos);
-      do_copy_chars(fresh + pos, text.data(), added);
-      do_copy_chars(fresh + pos + added, old + pos + removed, tail);
+    const auto old = st_.span();
+    const auto new_size = do_calc_new_size(old.size(), removed, added);
+    const auto tail = old.size() - pos - removed;
+
+    if (const auto old_capacity = capacity(); new_size > old_capacity) {
+      const view_t kept(old.data(), old.size());
+      const auto fresh_capacity = do_calc_growth(old_capacity, new_size);
+      auto fresh = do_allocate(fresh_capacity);
+      do_copy_chars(fresh.get(), kept.substr(0, pos));
+      do_copy_chars(fresh.get() + pos, text);
+      do_copy_chars(fresh.get() + pos + added, kept.substr(pos + removed));
       fresh[new_size] = value_type{};
       do_release();
-      st_.become_owned(fresh, new_size, fresh_capacity);
-      return;
+      st_.become_owned(fresh.release(), new_size, fresh_capacity);
+      return *this;
     }
 
-    auto* const buffer = st_.data();
+    auto* const buffer = old.data();
     auto* const hole = buffer + pos;
-    if (!added || !does_overlap(text.data(), added, buffer, old_size)) {
+    if (!added || !does_overlap(text.data(), added, buffer, old.size())) {
       do_move_chars(hole + added, hole + removed, tail);
-      do_copy_chars(hole, text.data(), added);
+      do_copy_chars(hole, text);
     } else if consteval {
       // The pointers cannot be compared, so work from a copy of the source.
-      auto* const copy = new value_type[added];
-      do_copy_chars(copy, text.data(), added);
+      const auto copy = do_allocate(added);
+      do_copy_chars(copy.get(), text);
       do_move_chars(hole + added, hole + removed, tail);
-      do_copy_chars(hole, copy, added);
-      delete[] copy;
+      do_copy_chars(hole, view_t(copy.get(), added));
     } else {
       do_replace_from_self(hole, removed, text.data(), added, tail);
     }
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
+    return *this;
   }
   // NOLINTEND(bugprone-suspicious-stringview-data-usage)
 
@@ -2134,44 +2340,46 @@ private:
     if (text + added <= old_tail) {
       do_move_chars(hole, text, added);
     } else if (text >= old_tail) {
-      do_copy_chars(hole, text + shift, added);
+      do_copy_chars(hole, view_t(text + shift, added));
     } else {
       const auto before = static_cast<size_t>(old_tail - text);
       do_move_chars(hole, text, before);
-      do_copy_chars(hole + before, hole + added, added - before);
+      do_copy_chars(hole + before, view_t(hole + added, added - before));
     }
   }
 
   // `do_replace_fill` replaces the `removed` characters at `pos` with `added`
   // copies of `ch`, under the rules of `do_replace`.
-  constexpr void
+  constexpr basic_flexi_string&
   do_replace_fill(size_t pos, size_t removed, size_t added, value_type ch)
   requires(!is_readonly)
   {
-    const auto old_size = size();
-    const auto new_size = do_calc_new_size(removed, added);
-    const auto tail = old_size - pos - removed;
-    do_leave_null(new_size);
+    do_leave_null(added);
 
-    if (new_size > capacity()) {
-      const auto fresh_capacity = do_calc_growth(new_size);
-      auto* const fresh = do_allocate(fresh_capacity);
-      const auto* const old = st_.data();
-      do_copy_chars(fresh, old, pos);
-      do_fill_chars(fresh + pos, added, ch);
-      do_copy_chars(fresh + pos + added, old + pos + removed, tail);
+    const auto old = st_.span();
+    const auto new_size = do_calc_new_size(old.size(), removed, added);
+    const auto tail = old.size() - pos - removed;
+
+    if (const auto old_capacity = capacity(); new_size > old_capacity) {
+      const view_t kept(old.data(), old.size());
+      const auto fresh_capacity = do_calc_growth(old_capacity, new_size);
+      auto fresh = do_allocate(fresh_capacity);
+      do_copy_chars(fresh.get(), kept.substr(0, pos));
+      do_fill_chars(fresh.get() + pos, added, ch);
+      do_copy_chars(fresh.get() + pos + added, kept.substr(pos + removed));
       fresh[new_size] = value_type{};
       do_release();
-      st_.become_owned(fresh, new_size, fresh_capacity);
-      return;
+      st_.become_owned(fresh.release(), new_size, fresh_capacity);
+      return *this;
     }
 
-    auto* const buffer = st_.data();
+    auto* const buffer = old.data();
     auto* const hole = buffer + pos;
     do_move_chars(hole + added, hole + removed, tail);
     do_fill_chars(hole, added, ch);
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
+    return *this;
   }
 
   // Concatenate two views into a new `flexi_string`, which is null only when
@@ -2180,8 +2388,8 @@ private:
     mutable_t joined;
     if (!l.data() && !r.data()) return joined;
     joined.resize_uninitialized(l.size() + r.size());
-    do_copy_chars(joined.data(), l.data(), l.size());
-    do_copy_chars(joined.data() + l.size(), r.data(), r.size());
+    do_copy_chars(joined.data(), l);
+    do_copy_chars(joined.data() + l.size(), r);
     return joined;
   }
 
