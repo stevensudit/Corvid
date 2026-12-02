@@ -215,6 +215,13 @@ concept can_attach = requires(S s, Buffer buffer) {
 template<typename L, typename R>
 concept can_compare = requires(const L& l, const R& r) { l == r; };
 
+// Whether a literal 0, which is a null pointer constant, builds an `S` or
+// converts to one.
+template<typename S>
+concept can_construct_from_zero = requires { S(0); };
+template<typename S>
+concept can_convert_from_zero = requires(void (*take)(S)) { take(0); };
+
 // An overload set that takes a view with or without a terminator, to show
 // which strings can be passed to one without saying which is meant.
 constexpr int count_terminators(std::string_view) { return 0; }
@@ -379,6 +386,11 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(!std::convertible_to<std::nullptr_t, FS>);
   static_assert(std::is_assignable_v<RS&, std::nullptr_t>);
   static_assert(std::is_assignable_v<FS&, std::nullptr_t>);
+
+  // A literal 0 is a null pointer too, and it neither builds a string nor
+  // converts to one.
+  static_assert(!can_construct_from_zero<FS> && !can_convert_from_zero<FS>);
+  static_assert(!can_construct_from_zero<RS> && !can_convert_from_zero<RS>);
 
   // A string of another character type is rejected, not accepted and then
   // found not to compile.
@@ -1676,6 +1688,21 @@ TEMPLATE_TEST_CASE("Dynamic buffer mode", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(counts_in([&] { rs.shrink_to_fit(); }) == allocation_counts{0, 1});
     CHECK(rs.is_inline_buffer());
     CHECK(holds(rs, TXT("abc")));
+  }
+  // An empty value goes where a new string would keep it: the inline buffer
+  // of a `flexi_string`, and the shared empty string for a `readonly_string`.
+  if (true) {
+    FS fs{reserve_capacity(100)};
+    REQUIRE(fs.is_dynamic_buffer());
+    CHECK(counts_in([&] { fs.shrink_to_fit(); }) == allocation_counts{0, 1});
+    CHECK(fs.ownership() == string_ownership::inline_buffer);
+    CHECK(holds(fs, TXT("")));
+
+    RS rs{FS{reserve_capacity(100)}};
+    REQUIRE(rs.is_dynamic_buffer());
+    CHECK(counts_in([&] { rs.shrink_to_fit(); }) == allocation_counts{0, 1});
+    CHECK(rs.ownership() == string_ownership::static_borrow);
+    CHECK(holds(rs, TXT("")));
   }
   // It replaces a badly oversized dynamic buffer with a smaller one.
   if (true) {

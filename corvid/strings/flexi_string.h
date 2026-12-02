@@ -635,9 +635,13 @@ public:
   constexpr basic_flexi_string() noexcept = default;
   constexpr explicit basic_flexi_string(std::nullptr_t) noexcept {}
 
-  // Implicit conversion from `nullptr` is rejected. Without this, it would
-  // reach the constructor from a pointer.
+  // Implicit conversion from `nullptr` is rejected, and so is any use of a
+  // literal 0 as a null pointer. Without these, either would reach the
+  // constructor from a pointer. Each is a template so that it matches its
+  // argument exactly, and the first loses to the explicit constructor above
+  // when both apply.
   basic_flexi_string(NullPtr auto) = delete;
+  basic_flexi_string(std::integral auto) = delete;
 
   // Copy.
   //
@@ -660,6 +664,10 @@ public:
   // A `readonly_string` takes over the buffer of a `flexi_string`. A
   // `flexi_string` always copies, because the buffer of a `readonly_string`
   // is const. Either way, `other` is left null.
+  //
+  // By matching directly on `std::same_as`, we avoid unwanted conversions,
+  // such as from the borrow wrappers.
+  //
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr basic_flexi_string(std::same_as<mutable_t> auto&& other) noexcept
   requires is_readonly
@@ -694,7 +702,7 @@ public:
     assign(first, last);
   }
   constexpr basic_flexi_string(std::initializer_list<value_type> chars) {
-    do_assign(do_view_chars(chars.begin(), chars.size()));
+    do_assign(do_get_null_as_empty(view_t{chars}));
   }
   constexpr basic_flexi_string(const basic_flexi_string& other, size_t pos,
       size_t count = npos) {
@@ -862,8 +870,7 @@ public:
   template<std::input_iterator It>
   constexpr basic_flexi_string& assign(It first, It last) {
     if constexpr (is_contiguous_source<It>) {
-      return do_assign(do_view_chars(std::to_address(first),
-          static_cast<size_t>(last - first)));
+      return do_assign(do_get_null_as_empty(view_t(first, last)));
     } else {
       const std::basic_string<value_type> gathered(first, last);
       return do_assign(view_t{gathered});
@@ -871,7 +878,7 @@ public:
   }
   constexpr basic_flexi_string& assign(
       std::initializer_list<value_type> chars) {
-    return do_assign(do_view_chars(chars.begin(), chars.size()));
+    return do_assign(do_get_null_as_empty(view_t{chars}));
   }
   constexpr basic_flexi_string& assign(
       const BasicStringViewLike<value_type> auto& text) {
@@ -944,7 +951,8 @@ public:
   }
 
   // The same, for a fallback whose type promises a terminator, so that the
-  // result keeps one.
+  // result keeps one. By matching directly on a `cview_t` convertible, we
+  // avoid ambiguity with `view_t`, beating it out.
   [[nodiscard]] constexpr cview_t
   value_or(const std::convertible_to<cview_t> auto& v) const
       noexcept(noexcept(cview_t{v})) {
@@ -1123,22 +1131,15 @@ public:
   // move one that does not into a smaller dynamic buffer when the current one
   // is much larger than the value needs.
   //
-  // A string that owns no dynamic buffer is left alone.
+  // The value ends up where a new string would keep it, which for an empty
+  // `readonly_string` is the shared empty string and not the inline buffer. A
+  // string that owns no dynamic buffer is left alone.
   constexpr void shrink_to_fit() {
     if (!st_.is_owned()) return;
-    const auto old = st_.span();
-    const view_t kept(old.data(), old.size());
-    const auto count = kept.size();
-    const auto is_inline = (count <= inline_buffer_capacity);
-    if (!is_inline && ((capacity() / 2) < count)) return;
-
-    // The old buffer is freed on the way out, after the value has left it.
-    auto fresh = is_inline ? nullptr : do_allocate(count);
-    const std::unique_ptr<CharT[]> released{old.data()};
-    auto* const buffer = is_inline ? st_.become_inline(count) : fresh.get();
-    do_copy_chars(buffer, kept);
-    buffer[count] = value_type{};
-    if (!is_inline) st_.become_owned(fresh.release(), count, count);
+    const auto count = size();
+    if ((count > inline_buffer_capacity) && ((capacity() / 2) < count)) return;
+    basic_flexi_string fitted{view()};
+    *this = std::move(fitted);
   }
 
   // Empty the string, leaving it not null.
@@ -1416,7 +1417,7 @@ public:
   constexpr basic_flexi_string& append(std::initializer_list<value_type> chars)
   requires(!is_readonly)
   {
-    return do_append(do_view_chars(chars.begin(), chars.size()));
+    return do_append(do_get_null_as_empty(view_t{chars}));
   }
   constexpr basic_flexi_string&
   append(const BasicStringViewLike<value_type> auto& text)
@@ -1524,7 +1525,7 @@ public:
   requires(!is_readonly)
   {
     const auto pos = do_get_pos_from_iter(at);
-    do_replace(pos, 0, do_view_chars(chars.begin(), chars.size()));
+    do_replace(pos, 0, do_get_null_as_empty(view_t{chars}));
     return begin() + pos;
   }
   template<std::ranges::input_range R>
@@ -1644,9 +1645,7 @@ public:
     const auto pos = do_get_pos_from_iter(first);
     const auto count = do_get_count_from_iters(first, last);
     if constexpr (is_contiguous_source<It>) {
-      return do_replace(pos, count,
-          do_view_chars(std::to_address(from),
-              static_cast<size_t>(to - from)));
+      return do_replace(pos, count, do_get_null_as_empty(view_t(from, to)));
     } else {
       const std::basic_string<value_type> gathered(from, to);
       return do_replace(pos, count, view_t{gathered});
@@ -1659,7 +1658,7 @@ public:
   {
     return do_replace(do_get_pos_from_iter(first),
         do_get_count_from_iters(first, last),
-        do_view_chars(chars.begin(), chars.size()));
+        do_get_null_as_empty(view_t{chars}));
   }
   template<std::ranges::input_range R>
   requires std::convertible_to<std::ranges::range_reference_t<R>,
@@ -1900,14 +1899,13 @@ private:
     return cview_t{}.c_str();
   }
 
-  // View `count` characters at `first` that came as a list or as a pair of
-  // iterators.
+  // Turn a null view into an empty one.
   //
-  // Such a source is empty when it has no characters, and never null, even
-  // though the pointer to an empty one may be.
-  [[nodiscard]] static constexpr view_t
-  do_view_chars(const value_type* first, size_t count) noexcept {
-    return count ? view_t(first, count) : view_t{do_get_empty()};
+  // A list or a pair of iterators with no characters is an empty source and
+  // never a null one, even though the pointer behind it may be null.
+  [[nodiscard]] static constexpr view_t do_get_null_as_empty(
+      view_t text) noexcept {
+    return text.data() ? text : view_t{do_get_empty()};
   }
 
   // Collect a range that cannot be viewed in place.
@@ -2252,9 +2250,9 @@ private:
     return do_replace(pos, std::min(count, size() - pos), text);
   }
 
-  // Leave a null string that is about to hold `count` characters in inline
-  // mode and empty, when they fit there.
-  constexpr void do_leave_null(size_t count) noexcept {
+  // Null strings that are about to hold `count` characters are put in inline
+  // mode and left empty, when they fit there.
+  constexpr void do_null_to_inline_if_fits(size_t count) noexcept {
     if (null() && (count <= inline_buffer_capacity))
       st_.become_inline(0)[0] = value_type{};
   }
@@ -2283,7 +2281,7 @@ private:
   {
     // A null string holds nothing, so what is added is all that it will hold.
     const auto added = text.size();
-    do_leave_null(added);
+    do_null_to_inline_if_fits(added);
 
     const auto old = st_.span();
     const auto new_size = do_calc_new_size(old.size(), removed, added);
@@ -2354,7 +2352,7 @@ private:
   do_replace_fill(size_t pos, size_t removed, size_t added, value_type ch)
   requires(!is_readonly)
   {
-    do_leave_null(added);
+    do_null_to_inline_if_fits(added);
 
     const auto old = st_.span();
     const auto new_size = do_calc_new_size(old.size(), removed, added);
