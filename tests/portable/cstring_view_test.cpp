@@ -288,6 +288,39 @@ TEST_CASE("Construction", "[CStringViewTest]") {
   }
 }
 
+// A string type that promises a terminator and says so, and one that keeps
+// the promise to itself.
+struct vouched_text {
+  std::string text;
+  operator std::string_view() const noexcept { return text; }
+};
+struct plain_text {
+  std::string text;
+  operator std::string_view() const noexcept { return text; }
+};
+template<>
+constexpr bool corvid::is_terminated_string_v<vouched_text> = true;
+
+TEST_CASE("TerminationTrait", "[CStringViewTest]") {
+  static_assert(is_terminated_string_v<std::string>);
+  static_assert(is_terminated_string_v<std::pmr::wstring>);
+  static_assert(!is_terminated_string_v<std::string_view>);
+  static_assert(!is_terminated_string_v<const char*>);
+
+  // A type that opts in converts as `std::string` does. One that does not is
+  // left to the checked constructor from a view.
+  static_assert(std::is_convertible_v<vouched_text, cstring_view>);
+  static_assert(std::is_nothrow_constructible_v<cstring_view, vouched_text>);
+  static_assert(!std::is_convertible_v<plain_text, cstring_view>);
+  static_assert(!std::is_nothrow_constructible_v<cstring_view, plain_text>);
+
+  const vouched_text vouched{"abc"};
+  const cstring_view v = vouched;
+  CHECK(v == "abc");
+  CHECK(v.c_str() == vouched.text.c_str());
+  CHECK_THROWS_AS(cstring_view{plain_text{"abc"}}, std::invalid_argument);
+}
+
 TEST_CASE("AllocatorAndTraits", "[CStringViewTest]") {
   // A `basic_cstring_view` over a view with any other traits fails its
   // static_assert ("cstring_view honors only the default char_traits").

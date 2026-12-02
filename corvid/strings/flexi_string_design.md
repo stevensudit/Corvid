@@ -257,7 +257,7 @@ Each call promises something about the string's **current value**. None of them 
 
 | Call                  | Promise                                           | Effect                                        |
 | --------------------- | ------------------------------------------------- | --------------------------------------------- |
-| `promote_unchecked()` | The value cannot dangle                           | Unchecked becomes Owned or Inline             |
+| `promote_unchecked()` | The value cannot dangle                           | Unchecked becomes Owned                       |
 | `stabilize_address()` | Any move of the value keeps its address           | Inline becomes Owned                          |
 | `make_dynamic()`      | Both of the above, and the string owns its memory | Inline, Static and Unchecked all become Owned |
 
@@ -267,7 +267,7 @@ Each call promises something about the string's **current value**. None of them 
 - **`make_dynamic` offers the maximal guarantee:** it also copies Static data, which is what code needs if it must survive the unloading of the module that held the literal, or if the Static data was actually backed by an intern table that will go away.
 - **All three are fluent, through ref-qualified overloads.** Called on an lvalue, each returns an lvalue reference to the string, so the calls chain: `key.promote_unchecked().stabilize_address()`. Called on an rvalue, each returns an rvalue reference, so a promoted string can go straight to whatever stores it: `m.emplace(std::move(key).promote_unchecked(), value)`. The call itself moves nothing, and the `std::move` at the call site shows where the string is given up. The doc comment on each of the three functions shows the insertion example.
 - **On a null string all three are no-ops.** A null string has no address to change and nothing to dangle.
-- **All three exist on both families**, as no-ops where they have nothing to do, so generic code compiles against either. On a `flexi_string`, `stabilize_address` and `make_dynamic` are identical and `promote_unchecked` does nothing.
+- **`stabilize_address` and `make_dynamic` exist on both families**, and on a `flexi_string` they are the same call. `promote_unchecked` exists only on `readonly_string`. A `flexi_string` never borrows, so the call could never do anything there, and a call that looks as if it does something is worse than one that does not compile. Generic code that holds either family moves the string into a `readonly_string` before promoting it.
 - They can throw only on allocation.
 - A string that must never be in inline mode, whatever is assigned to it and even after it's been `reset`, uses the dynamic-only policy (section 12).
 
@@ -328,7 +328,7 @@ Notes:
 
 FS offers a rough superset of `std::string`, so that it passes the shared tests (section 13):
 
-- implicit construction from a character pointer and from `nullptr`;
+- implicit construction from a character pointer, and explicit construction from `nullptr` (section 9);
 - an explicit, templated constructor from any non-family type convertible to `std::string_view` and not convertible to a character pointer;
 - implicit **assignment** from the same set of types. An implicit constructor would hide a copy at a call site (`foo(sv)` silently building a temporary); an assignment shows both sides. That is why `std::string` allows one and not the other.
 
@@ -371,8 +371,8 @@ Every constructor and assignment from a non-family type calls `is_null_string` o
 - **A null right-hand side is not converted.** The operators pass the right-hand side through `is_null_string` first, and compare against an empty view when it reports null. A null `const char*` is therefore safe to compare with, and it equals a null or an empty string. Comparison with `nullptr` itself does not compile. `s == nullptr` would have to be true for an empty string that is not null, which blurs the very distinction that the null state exists to keep. `null()` asks that question. `string_view_wrapper` passes its right-hand side through `is_null_string` in the same way, but it keeps its comparison with `nullptr`. That comparison compiles through the wrapper's implicit constructor from `nullptr`, and it is true for any empty view, null or not.
 - **`operator==` checks identity first.** If the pointers and sizes match, the strings are equal without comparing characters. Borrowed buffers make this relatively common for `readonly_string`.
 - **`view()`** returns `std::basic_string_view`. **`c_view()`** returns `cstring_view`. `fixed_string::c_view()` has the same name, echoing `c_str()`.
-- The conversion to `std::basic_string_view` is implicit. The conversion to `cstring_view` is explicit.
-  (We considered converting implicitly to `cstring_view`, since that better preserves the nullability and termination, but it breaks the basic idea that strings convert to `std::string_view`, and you can always use `c_view` explicitly if you want a `cstring_view`.)
+- The conversion to `std::basic_string_view` is implicit, through a conversion operator. The conversion to `cstring_view` is implicit too, but it is `cstring_view` that does it: both families specialize `is_terminated_string_v`, the trait through which `cstring_view` accepts a `std::string` without checking for the terminator. A function that takes a `cstring_view` therefore accepts a family string exactly as it accepts a `std::string`, and `c_view()` costs no more than `view()`.
+  (An overload set that takes both `std::string_view` and `cstring_view` is ambiguous for a family string, as it already is for a `std::string`. Passing `view()` or `c_view()` chooses.)
 - **Required integrations:** `operator<<`, `std::hash`, and `std::formatter` (with range formatting disabled, as for other Corvid string types). Probably easiest to implement by just formatting the `c_view()` return value.
 - **`std::hash` matches `std::hash<std::basic_string_view>`** over the same characters, as the `string_view_wrapper` family's hash does. Transparent lookup in unordered containers depends on it.
 - **Map usage:** works as a key, with transparent lookup by `std::string_view` when the container has a transparent comparator (`std::less<>`), or, for an unordered container, a transparent hash and `std::equal_to<>`.
@@ -383,10 +383,11 @@ Every constructor and assignment from a non-family type calls `is_null_string` o
 These follow `string_view_wrapper` and `cstring_view`: null is a distinct state that behaves like empty except where asked.
 
 - **Default construction yields null**, for both families.
-- **Constructible from `nullptr` and from a null character pointer.** Both yield null, as in `opt_string_view`.
+- **Constructible from `nullptr` and from a null character pointer.** Both yield null, as in `opt_string_view`. Construction from `nullptr` itself is explicit in both families, and conversion from it does not compile: `flexi_string s{nullptr};` is accepted, and `flexi_string s = nullptr;` or passing `nullptr` to a `flexi_string` parameter is not. `std::string` deletes the overload outright, because a null pointer is not a valid source for it. Here it is valid, so the construction stays, but it has to be spelled out. Assignment of `nullptr` is accepted in both families and makes the string null, as `reset()` does.
+- **An empty source is not a null source.** An empty initializer list, or a pair of iterators over an empty range, gives an empty string that is not null, even though the pointer behind such a source may be null.
 - **Null arises only from** default construction, construction or assignment from a null source, being moved from, and `reset()`. Every other mutator leaves the string non-null, including one that changes nothing, such as `erase(0, 0)` or appending an empty string. The one exception is adding a null source to a null string: `append`, `insert` and `operator+=` with a null argument leave a null string null. For example, `clear()` on a null string yields an empty, non-null string. (Similarly, if it was not null but Owned a dynamic buffer, it would retain this and preserve the capacity.)
 - **Accessors on a null string:** `null()` is true, `empty()` is true, `size()` is 0.
-- **Most of the optional-style interface of `string_view_wrapper` is provided**, on both families and under every policy, with null as the absent state: `has_value`, `explicit operator bool`, `value`, `value_or`, `operator*` and `operator->`. As in the wrapper, `value`, `operator*` and `operator->` give access to the string itself, and `value` throws `std::bad_optional_access` on a null string. `as_optional` is left out. Its right return type is `std::optional<S&>`, which needs C++26, and an optional holding a copy would hide a deep copy of an owning string. `c_view()` does the same job, and keeps both the nullness and the termination. We also allow explicit construction from `std::optional<std::string>`.
+- **Most of the optional-style interface of `string_view_wrapper` is provided**, on both families and under every policy, with null as the absent state: `has_value`, `explicit operator bool`, `value`, `value_or`, `operator*` and `operator->`. As in the wrapper, `value`, `operator*` and `operator->` give access to the string itself, and `value` throws `std::bad_optional_access` on a null string. `as_optional` is left out. Its right return type is `std::optional<S&>`, which needs C++26, and an optional holding a copy would hide a deep copy of an owning string. `c_view()` does the same job, and keeps both the nullness and the termination. `value_or` has two forms. Given a `std::basic_string_view`, it returns one. Given a fallback whose type promises a terminator (a character pointer or literal, a `cstring_view`, a `std::string` or a family string), it returns a `cstring_view`, so the terminator survives. We also allow explicit construction from `std::optional<std::string>`.
 - **Substrings.** `substr` of a null string is null, on an lvalue or an rvalue, and `subview` of a null string is a view with a null `data()`. A substring that is empty for any other reason, such as `substr(size())`, is empty and not null. On a `readonly_string`, `substr` returns a `readonly_string`. For a null source that is a null string, which owns nothing. Otherwise it holds its own copy of the characters, stored by the usual rules for a new value, and it never shares the source's buffer. Both families promise termination, so only a suffix could ever share the source's buffer, and that case is not worth a special path. A caller who wants it borrows the suffix explicitly, through a wrapper.
 - **`data()` returns `nullptr` exactly when `null()` is true**, in every policy. For an empty string it returns a pointer to the terminator.
 - **`c_str()` never returns `nullptr`.** For a null string it returns a pointer to a const static empty string, as `cstring_view::c_str` does. This keeps `printf("%s", s.c_str())` safe on a default-constructed string.
@@ -565,7 +566,7 @@ Flexi-specific tests:
 - `data()` returns `nullptr` for a null string. `c_str()` never does.
 - A null string has no terminator: `s[0]`, and writing `CharT()` at `s[s.size()]`, are precondition violations when `null()` is true.
 - The conversion to `std::string_view` yields a view with a null `data()` for a null string.
-- Construction from `nullptr` or a null character pointer is allowed and yields null.
+- Construction from `nullptr` or a null character pointer is allowed and yields null. From `nullptr` itself it must be explicit.
 - The moved-from state is specified (null), where `std::string` promises only "valid but unspecified", and non-inline moves are guaranteed to transfer the buffer. The inline-only policy is the exception to both (section 12).
 - A string that holds its value outside its inline buffer does not return to inline mode until `shrink_to_fit`, until it becomes null, or until it is moved onto (section 6).
 - A `constexpr` variable can be Static or Null. One that holds an inline value is not supported, and as a non-static local in the v1 layout it does not compile under C++23 rules.

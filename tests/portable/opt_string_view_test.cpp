@@ -534,6 +534,27 @@ TEST_CASE("Assignment", "[OptStringViewTest]") {
   }
 }
 
+TEST_CASE("FromViewable", "[OptStringViewTest]") {
+  // Anything else that converts to a view constructs, explicitly.
+  static_assert(std::is_constructible_v<opt_string_view, cstring_view>);
+  static_assert(!std::is_convertible_v<cstring_view, opt_string_view>);
+  static_assert(std::is_constructible_v<opt_string_view, user_view>);
+  static_assert(std::is_constructible_v<user_view, cstring_view>);
+  static_assert(std::is_constructible_v<opt_wstring_view, wcstring_view>);
+
+  // A view of another code unit does not.
+  static_assert(!std::is_constructible_v<opt_string_view, wcstring_view>);
+  static_assert(!std::is_constructible_v<opt_wstring_view, cstring_view>);
+
+  const cstring_view c{"def"};
+  const opt_string_view o{c};
+  CHECK(o.identical(c));
+
+  // A null source gives a null view, and an empty one does not.
+  CHECK(opt_string_view{cstring_view{}}.null());
+  CHECK_FALSE(opt_string_view{""_csv}.null());
+}
+
 #pragma endregion
 #pragma region Reslicing
 

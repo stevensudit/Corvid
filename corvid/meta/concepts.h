@@ -197,8 +197,8 @@ concept BasicStringLike =
 template<typename T>
 concept StringLike = BasicStringLike<T, char>;
 
-// `T` must be implicitly convertible to a string view of any
-// supported code-unit type.
+// `T` must be implicitly convertible to a string view of any supported
+// code-unit type.
 template<typename T>
 concept AnyStringLike =
     BasicStringLike<T, char> || BasicStringLike<T, char8_t> ||
@@ -209,11 +209,11 @@ concept AnyStringLike =
 #pragma region String views
 
 // `T` must be implicitly convertible to `std::basic_string_view<C>` without
-// being a pointer to `C`. This is what `std::basic_string` asks of the sources
-// its templates accept.
+// just being a pointer to `C`. This is what `std::basic_string` asks of the
+// sources its templates accept.
 template<typename T, typename C>
 concept BasicStringViewLike =
-    AnyStringLike<T> && (!std::convertible_to<const T&, const C*>);
+    BasicStringLike<T, C> && (!std::convertible_to<const T&, const C*>);
 
 // `T` must be implicitly convertible to `std::basic_string_view<char>` without
 // being a pointer to `char`.

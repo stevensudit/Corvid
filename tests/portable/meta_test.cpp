@@ -606,6 +606,19 @@ TEST_CASE("AnyStringLike", "[MetaTest]") {
   CHECK(AnyStringLike<std::string&>);
   CHECK((AnyStringLike<std::string&&>));
 
+  // BasicStringViewLike: converts to a view of that one code unit, and is
+  // not a pointer to it.
+  CHECK((BasicStringViewLike<std::string, char>));
+  CHECK((BasicStringViewLike<std::string_view, char>));
+  CHECK_FALSE((BasicStringViewLike<const char*, char>));
+  CHECK_FALSE((BasicStringViewLike<char[4], char>));
+  CHECK_FALSE((BasicStringViewLike<std::wstring, char>));
+  CHECK_FALSE((BasicStringViewLike<const wchar_t*, char>));
+  CHECK((BasicStringViewLike<std::wstring, wchar_t>));
+  CHECK(StringViewLike<std::string>);
+  CHECK_FALSE(StringViewLike<std::wstring>);
+  CHECK_FALSE(StringViewLike<int>);
+
   // Range concept (replaces can_ranged_for_v)
   CHECK_FALSE(Range<int>);
   CHECK(Range<std::vector<int>>);

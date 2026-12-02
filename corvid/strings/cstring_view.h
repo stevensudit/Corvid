@@ -15,6 +15,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 #pragma once
+#include <concepts>
 #include <cstdlib>
 #include <iterator>
 #include <memory>
@@ -37,6 +38,21 @@ inline namespace cstringview {
 // `literals` namespace. See the class comment below for the rationale
 // and invariants.
 
+#pragma region Termination trait
+
+// Whether a view of a `T` is always followed by a terminator, so that it can
+// become a `basic_cstring_view` without being checked.
+//
+// It is true for `std::basic_string`. Another string type opts in by
+// specializing it as true, which promises that the character after the last
+// one of its view is a terminator whenever the view's `data()` is not null.
+template<typename T>
+constexpr bool is_terminated_string_v = false;
+template<typename CharT, typename Traits, typename Alloc>
+constexpr bool
+    is_terminated_string_v<std::basic_string<CharT, Traits, Alloc>> = true;
+
+#pragma endregion
 #pragma region basic_cstring_view
 
 // String view of a C-style, zero-terminated string.
@@ -141,8 +157,10 @@ public:
   constexpr basic_cstring_view(std::nullptr_t) noexcept {}
   constexpr basic_cstring_view(std::nullopt_t) noexcept {}
 
-  template<typename Alloc>
-  constexpr basic_cstring_view(const string_t<Alloc>& s) noexcept
+  // From a string type that `is_terminated_string_v` vouches for.
+  template<typename S>
+  requires is_terminated_string_v<S> && std::convertible_to<const S&, view_t>
+  constexpr basic_cstring_view(const S& s) noexcept(noexcept(view_t{s}))
       : base{view_t{s}} {}
 
   // Allows `nullptr`.

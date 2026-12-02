@@ -128,6 +128,14 @@ public:
       basic_opt_string_view(const std::optional<string_t<Alloc>>& os) noexcept
       : base{os ? view_t{*os} : view_t{}} {}
 
+  // From anything else viewable, such as another wrapper.
+  //
+  // A null source gives a null view.
+  constexpr explicit basic_opt_string_view(
+      const BasicStringViewLike<char_t> auto&
+          r) noexcept(noexcept(base::from_viewable(r)))
+      : base{base::from_viewable(r)} {}
+
 #pragma endregion
 #pragma region Assignment
 

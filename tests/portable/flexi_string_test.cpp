@@ -183,6 +183,8 @@ concept can_resize = requires(S s) { s.resize(1); };
 template<typename S>
 concept can_reserve = requires(S s) { s.reserve(1); };
 template<typename S>
+concept can_promote_unchecked = requires(S s) { s.promote_unchecked(); };
+template<typename S>
 concept can_resize_uninitialized = requires(S s) {
   s.resize_uninitialized(1);
 };
@@ -212,6 +214,15 @@ concept can_attach = requires(S s, Buffer buffer) {
 // Whether an `L` can be compared with an `R`.
 template<typename L, typename R>
 concept can_compare = requires(const L& l, const R& r) { l == r; };
+
+// An overload set that takes a view with or without a terminator, to show
+// which strings can be passed to one without saying which is meant.
+constexpr int count_terminators(std::string_view) { return 0; }
+constexpr int count_terminators(cstring_view) { return 1; }
+template<typename T>
+concept can_count_terminators = requires(const T& text) {
+  count_terminators(text);
+};
 
 // Make a buffer of `buffer_size` elements that starts with `text`, with the
 // rest filled with a visible character and no terminator.
@@ -312,9 +323,9 @@ TEMPLATE_TEST_CASE("Type properties", "[FlexiStringTest]", STRING_CHARS) {
   // Views.
   static_assert(std::convertible_to<const FS&, view_of<C>>);
   static_assert(std::convertible_to<const RS&, view_of<C>>);
-  static_assert(std::constructible_from<cview_of<C>, const FS&>);
-  static_assert(!std::convertible_to<const FS&, cview_of<C>>);
-  static_assert(!std::convertible_to<const RS&, cview_of<C>>);
+  static_assert(std::convertible_to<const FS&, cview_of<C>>);
+  static_assert(std::convertible_to<const RS&, cview_of<C>>);
+  static_assert(is_terminated_string_v<FS> && is_terminated_string_v<RS>);
   static_assert(
       std::same_as<decltype(std::declval<const RS&>().view()), view_of<C>>);
   static_assert(
@@ -354,12 +365,27 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(std::constructible_from<RS, std::optional<oracle_t>>);
   static_assert(!std::convertible_to<std::optional<oracle_t>, RS>);
 
-  // A borrow wrapper converts implicitly, and `nullptr` and a moved
-  // `flexi_string` are accepted.
+  // A borrow wrapper converts implicitly, and a moved `flexi_string` is
+  // accepted.
   static_assert(std::convertible_to<static_wrapper_t, RS>);
   static_assert(std::convertible_to<unchecked_wrapper_t, RS>);
-  static_assert(std::constructible_from<RS, std::nullptr_t>);
   static_assert(std::constructible_from<RS, FS&&>);
+
+  // Either family is built from `nullptr` explicitly and assigned it, and
+  // neither converts from it.
+  static_assert(std::constructible_from<RS, std::nullptr_t>);
+  static_assert(std::constructible_from<FS, std::nullptr_t>);
+  static_assert(!std::convertible_to<std::nullptr_t, RS>);
+  static_assert(!std::convertible_to<std::nullptr_t, FS>);
+  static_assert(std::is_assignable_v<RS&, std::nullptr_t>);
+  static_assert(std::is_assignable_v<FS&, std::nullptr_t>);
+
+  // A string of another character type is rejected, not accepted and then
+  // found not to compile.
+  static_assert(!std::constructible_from<FS, const std::wstring&>);
+  static_assert(!std::constructible_from<RS, const std::wstring&>);
+  static_assert(!std::is_assignable_v<FS&, const std::wstring&>);
+  static_assert(!std::constructible_from<FS, const wchar_t*>);
 
   // Its constructors of more than one argument are not explicit.
   static_assert(std::is_convertible_v<std::initializer_list<C>, RS>);
@@ -376,12 +402,10 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(std::is_assignable_v<RS&, FS&&>);
   static_assert(std::is_assignable_v<RS&, static_wrapper_t>);
   static_assert(std::is_assignable_v<RS&, unchecked_wrapper_t>);
-  static_assert(std::is_assignable_v<RS&, std::nullptr_t>);
 
   // A `flexi_string` converts from a pointer, is built explicitly from a
   // view, and is assigned from either.
   static_assert(std::convertible_to<const C*, FS>);
-  static_assert(std::convertible_to<std::nullptr_t, FS>);
   static_assert(std::constructible_from<FS, view_t>);
   static_assert(!std::convertible_to<view_t, FS>);
   static_assert(std::constructible_from<FS, const oracle_t&>);
@@ -389,7 +413,6 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(std::is_assignable_v<FS&, view_t>);
   static_assert(std::is_assignable_v<FS&, const oracle_t&>);
   static_assert(std::is_assignable_v<FS&, const C*>);
-  static_assert(std::is_assignable_v<FS&, std::nullptr_t>);
   static_assert(std::constructible_from<FS, const RS&>);
   static_assert(std::constructible_from<FS, RS&&>);
   static_assert(std::is_assignable_v<FS&, const RS&>);
@@ -433,6 +456,9 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(can_replace<FS> && !can_replace<RS>);
   static_assert(can_resize<FS> && !can_resize<RS>);
   static_assert(can_reserve<FS> && !can_reserve<RS>);
+
+  // Only a `readonly_string` can hold an Unchecked borrow to promote.
+  static_assert(can_promote_unchecked<RS> && !can_promote_unchecked<FS>);
   static_assert(can_resize_uninitialized<FS> && !can_resize_uninitialized<RS>);
   static_assert(can_resize_and_overwrite<FS> && !can_resize_and_overwrite<RS>);
   static_assert(!std::constructible_from<RS, decltype(reserve_capacity(1))>);
@@ -509,6 +535,15 @@ TEST_CASE("Concepts", "[FlexiStringTest]") {
   constexpr auto size_of = [](const FlexiString auto& s) { return s.size(); };
   CHECK(size_of(flexi_string{"abc"}) == 3);
   static_assert(!std::invocable<decltype(size_of), readonly_string>);
+
+  // A string converts to a view and to a `cstring_view` alike, so an overload
+  // set that takes both needs `view()` or `c_view()` to choose. This is as
+  // true of `std::string`.
+  static_assert(!can_count_terminators<std::string>);
+  static_assert(!can_count_terminators<flexi_string>);
+  static_assert(!can_count_terminators<readonly_string>);
+  static_assert(count_terminators(""_rs.view()) == 0);
+  static_assert(count_terminators(""_rs.c_view()) == 1);
 }
 
 #pragma endregion
@@ -584,6 +619,33 @@ TEMPLATE_TEST_CASE("Null", "[FlexiStringTest]", ALL_STRINGS) {
     CHECK_FALSE(S{oracle_of<C>{}}.null());
     CHECK_FALSE(S{std::optional<oracle_of<C>>{std::in_place}}.null());
   }
+  // A list or a pair of iterators with nothing in it is an empty source, not
+  // a null one, even though its pointer may be null.
+  if (true) {
+    const std::vector<C> no_chars;
+    CHECK_FALSE(S{std::initializer_list<C>{}}.null());
+    CHECK_FALSE(S(no_chars.begin(), no_chars.end()).null());
+    S assigned{TXT("abc")};
+    assigned.assign(std::initializer_list<C>{});
+    CHECK_FALSE(assigned.null());
+    CHECK(holds(assigned, TXT("")));
+    assigned = S{TXT("abc")};
+    assigned.assign(no_chars.begin(), no_chars.end());
+    CHECK_FALSE(assigned.null());
+    CHECK(holds(assigned, TXT("")));
+  }
+  // A `cstring_view` takes either family as it takes a `std::basic_string`,
+  // with no copy, and a null string gives a null view.
+  if (true) {
+    const S s{fox};
+    const cview_of<C> converted = s;
+    CHECK(converted.data() == s.data());
+    CHECK(converted.size() == s.size());
+    CHECK(converted.c_str() == s.c_str());
+    const S none;
+    const cview_of<C> from_null = none;
+    CHECK(from_null.null());
+  }
   // The optional-style interface treats null as the absent state.
   if (true) {
     const S absent;
@@ -597,6 +659,18 @@ TEMPLATE_TEST_CASE("Null", "[FlexiStringTest]", ALL_STRINGS) {
     CHECK(present.value() == TXT("abc"));
     CHECK(absent.value_or(view_t{TXT("xyz")}) == TXT("xyz"));
     CHECK(present.value_or(view_t{TXT("xyz")}) == TXT("abc"));
+
+    // A fallback that is terminated by type gives a terminated result.
+    static_assert(std::same_as<decltype(absent.value_or(view_t{})), view_t>);
+    static_assert(
+        std::same_as<decltype(absent.value_or(TXT("xyz"))), cview_of<C>>);
+    static_assert(
+        std::same_as<decltype(absent.value_or(oracle_of<C>{})), cview_of<C>>);
+    static_assert(
+        std::same_as<decltype(absent.value_or(present)), cview_of<C>>);
+    CHECK(absent.value_or(TXT("xyz")) == TXT("xyz"));
+    CHECK(present.value_or(TXT("xyz")) == TXT("abc"));
+    CHECK(present.value_or(TXT("xyz")).c_str() == present.c_str());
     CHECK((*present).size() == 3);
     CHECK(present->size() == 3);
   }
@@ -731,6 +805,14 @@ TEMPLATE_TEST_CASE("Null and the mutators", "[FlexiStringTest]",
     FS reserved;
     CHECK(allocations_in([&] { reserved.reserve(2); }) == 0);
     CHECK(reserved.is_inline_buffer());
+  }
+  // An empty list is an empty source, so appending one leaves a null string
+  // empty.
+  if (true) {
+    FS s;
+    s.append(std::initializer_list<C>{});
+    CHECK_FALSE(s.null());
+    CHECK(s.empty());
   }
   // Appending a null source to a string that is not null changes nothing.
   if (true) {
@@ -1808,13 +1890,9 @@ TEMPLATE_TEST_CASE("Promotion", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(
       std::same_as<decltype(std::declval<RS>().make_dynamic()), RS&&>);
   static_assert(
-      std::same_as<decltype(std::declval<FS&>().promote_unchecked()), FS&>);
-  static_assert(
       std::same_as<decltype(std::declval<FS&>().stabilize_address()), FS&>);
   static_assert(
       std::same_as<decltype(std::declval<FS&>().make_dynamic()), FS&>);
-  static_assert(
-      std::same_as<decltype(std::declval<FS>().promote_unchecked()), FS&&>);
   static_assert(
       std::same_as<decltype(std::declval<FS>().stabilize_address()), FS&&>);
   static_assert(
@@ -1891,12 +1969,8 @@ TEMPLATE_TEST_CASE("Promotion", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(after(string_ownership::null_ptr, TXT("abc"), make_dynamic) ==
           string_ownership::null_ptr);
   }
-  // On a `flexi_string`, `promote_unchecked` does nothing and the other two
-  // are the same call.
+  // On a `flexi_string`, the two calls it has are the same call.
   if (true) {
-    FS untouched{TXT("abc")};
-    CHECK(counts_in([&] { untouched.promote_unchecked(); }) == none);
-    CHECK(untouched.is_inline_buffer());
     FS stabilized{TXT("abc")};
     CHECK(allocations_in([&] { stabilized.stabilize_address(); }) == 1);
     CHECK(stabilized.is_dynamic_buffer());
@@ -1993,12 +2067,12 @@ TEMPLATE_TEST_CASE("Borrowing", "[FlexiStringTest]", STRING_CHARS) {
   // A string can be assigned from one that borrows its own buffer.
   if (true) {
     RS owner{fox};
-    const RS borrower{borrow_unchecked(owner.c_str() + 4)};
+    const RS borrower{borrow_unchecked(owner.data() + 4)};
     owner = borrower;
     CHECK(holds(owner, fox.substr(4)));
 
     RS inline_owner{TXT("abc")};
-    const RS inline_borrower{borrow_unchecked(inline_owner.c_str() + 1)};
+    const RS inline_borrower{borrow_unchecked(inline_owner.data() + 1)};
     inline_owner = inline_borrower;
     CHECK(holds(inline_owner, TXT("bc")));
   }
@@ -2104,10 +2178,10 @@ TEMPLATE_TEST_CASE("Aliasing", "[FlexiStringTest]", STRING_CHARS) {
     s += s;
     CHECK(s.size() == 2 * fox.size());
     s = fox;
-    s.assign(s.c_str() + 4);
+    s.assign(s.data() + 4);
     CHECK(holds(s, fox.substr(4)));
     s = fox;
-    s.insert(0, s.c_str() + 40);
+    s.insert(0, s.data() + 40);
     CHECK(s.starts_with(TXT("dogthe quick")));
     s = fox;
     s.insert(0, s);

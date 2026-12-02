@@ -469,7 +469,7 @@ TEMPLATE_TEST_CASE("Assignment", "[FlexiStringSharedTest]", READABLE_STRINGS) {
     CHECK(holds(s, TXT("world")));
     s.assign(s, 1, 3);
     CHECK(holds(s, TXT("orl")));
-    s.assign(s.c_str() + 1);
+    s.assign(s.data() + 1);
     CHECK(holds(s, TXT("rl")));
   }
   // `clear`.
@@ -514,7 +514,7 @@ TEMPLATE_TEST_CASE("Assignment to mutable strings", "[FlexiStringSharedTest]",
   // Assigning a string part of its own value.
   s = view_t{s}.substr(4, 5);
   CHECK(holds(s, TXT("quick")));
-  s = s.c_str() + 2;
+  s = s.data() + 2;
   CHECK(holds(s, TXT("ick")));
 }
 
