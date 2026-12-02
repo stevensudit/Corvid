@@ -46,7 +46,7 @@
 #include "corvid/containers/core/transparent.h"
 #include "corvid/containers/utils/interval.h"
 #include "corvid/strings/cstring_view.h"
-#include "corvid/strings/flexi_string.h"
+#include "corvid/strings/flexi/flexi_string.h"
 #include "allocation_counter.h"
 #include "catch2_main.h"
 #include "string_test_helpers.h"

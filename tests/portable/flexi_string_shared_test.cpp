@@ -43,7 +43,7 @@
 #include "corvid/containers/core/opt_find.h"
 #include "corvid/containers/core/transparent.h"
 #include "corvid/containers/utils/interval.h"
-#include "corvid/strings/flexi_string.h"
+#include "corvid/strings/flexi/flexi_string.h"
 #include "catch2_main.h"
 #include "string_test_helpers.h"
 
