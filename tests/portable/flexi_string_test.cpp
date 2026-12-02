@@ -222,6 +222,42 @@ concept can_construct_from_zero = requires { S(0); };
 template<typename S>
 concept can_convert_from_zero = requires(void (*take)(S)) { take(0); };
 
+// Whether a literal 0 is accepted by a member of `S` that takes a character
+// pointer.
+template<typename S>
+concept can_assign_zero = requires(S s) { s.assign(0); };
+template<typename S>
+concept can_append_zero = requires(S s) { s.append(0); };
+template<typename S>
+concept can_insert_zero = requires(S s) { s.insert(0, 0); };
+template<typename S>
+concept can_replace_with_zero = requires(S s) {
+  s.replace(0, 0, 0);
+} || requires(S s) { s.replace(s.begin(), s.end(), 0); };
+template<typename S>
+concept can_compare_with_zero = requires(const S& s) {
+  s.compare(0);
+} || requires(const S& s) { s.compare(0, 0, 0); };
+
+// Whether `nullptr` is accepted as the text that a searching member of `S`
+// looks for.
+template<typename S>
+concept can_search_for_nullptr = requires(const S& s) {
+  s.find(nullptr);
+} || requires(const S& s) { s.rfind(nullptr); } || requires(const S& s) {
+  s.find_first_of(nullptr);
+} || requires(const S& s) {
+  s.find_last_of(nullptr);
+} || requires(const S& s) {
+  s.find_first_not_of(nullptr);
+} || requires(const S& s) {
+  s.find_last_not_of(nullptr);
+} || requires(const S& s) { s.starts_with(nullptr); } || requires(const S& s) {
+  s.ends_with(nullptr);
+} || requires(const S& s) { s.contains(nullptr); } || requires(const S& s) {
+  s.find(nullptr, 0);
+};
+
 // An overload set that takes a view with or without a terminator, to show
 // which strings can be passed to one without saying which is meant.
 constexpr int count_terminators(std::string_view) { return 0; }
@@ -391,6 +427,17 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   // converts to one.
   static_assert(!can_construct_from_zero<FS> && !can_convert_from_zero<FS>);
   static_assert(!can_construct_from_zero<RS> && !can_convert_from_zero<RS>);
+
+  // Nor is it accepted by a member that takes a character pointer, where
+  // `std::basic_string` accepts it and then reads through a null pointer.
+  static_assert(!can_assign_zero<FS> && !can_assign_zero<RS>);
+  static_assert(!can_compare_with_zero<FS> && !can_compare_with_zero<RS>);
+  static_assert(!can_append_zero<FS>);
+  static_assert(!can_insert_zero<FS>);
+  static_assert(!can_replace_with_zero<FS>);
+
+  // The searching members reject `nullptr`.
+  static_assert(!can_search_for_nullptr<FS> && !can_search_for_nullptr<RS>);
 
   // A string of another character type is rejected, not accepted and then
   // found not to compile.
@@ -703,6 +750,12 @@ TEMPLATE_TEST_CASE("Null", "[FlexiStringTest]", ALL_STRINGS) {
     CHECK(null_pointer == null_string);
     CHECK_FALSE(S{TXT("abc")} == null_pointer);
     CHECK((S{TXT("abc")} <=> null_pointer) > 0);
+    CHECK(null_string.compare(null_pointer) == 0);
+    CHECK(empty.compare(null_pointer) == 0);
+    CHECK(S{TXT("abc")}.compare(null_pointer) > 0);
+    CHECK(S{TXT("abc")}.compare(1, 0, null_pointer) == 0);
+    CHECK(S{TXT("abc")}.compare(1, 2, null_pointer) > 0);
+    CHECK(S{TXT("abc")}.compare(1, 2, null_pointer, 5) > 0);
     CHECK(null_string == view_t{});
     CHECK(null_string == TXT(""));
   }
@@ -832,6 +885,45 @@ TEMPLATE_TEST_CASE("Null and the mutators", "[FlexiStringTest]",
     s.append(FS{});
     s += null_pointer;
     CHECK(holds(s, TXT("abc")));
+  }
+}
+
+// A 0 passed where a member takes a character is the NUL character, and is
+// never taken for a null pointer.
+TEMPLATE_TEST_CASE("Zero as a character", "[FlexiStringTest]", ALL_STRINGS) {
+  using S = TestType;
+  using C = S::value_type;
+  using view_t = view_of<C>;
+  constexpr C with_nul[] = {C{'a'}, C{}, C{'b'}};
+
+  // Searching for 0 finds the NUL character, as searching for '\0' does.
+  if (true) {
+    const S s{view_t(with_nul, 3)};
+    REQUIRE(s.size() == 3);
+    CHECK(s.find(0) == 1);
+    CHECK(s.find('\0') == 1);
+    CHECK(s.find(C{}) == 1);
+    CHECK(s.find(0, 2) == S::npos);
+    CHECK(s.rfind(0) == 1);
+    CHECK(s.contains(0));
+    CHECK_FALSE(s.starts_with(0));
+    CHECK(S{view_t(with_nul + 1, 2)}.starts_with(0));
+
+    // The terminator is not part of the value.
+    CHECK(S{TXT("ab")}.find(0) == S::npos);
+    CHECK(S{}.find(0) == S::npos);
+
+    // It gives the length that `strlen` would.
+    CHECK(s.find('\0') == std::char_traits<C>::length(s.data()));
+  }
+  // Filling with 0 fills with the NUL character.
+  if (true) {
+    S s{TXT("abc")};
+    s.assign(4, '\0');
+    CHECK(s.view() == oracle_of<C>(4, C{}));
+    s.assign(2, 0);
+    CHECK(s.view() == oracle_of<C>(2, C{}));
+    CHECK_FALSE(s.null());
   }
 }
 

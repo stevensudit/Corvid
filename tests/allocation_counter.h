@@ -24,6 +24,8 @@
 #include <new>
 #include <utility>
 
+#include "corvid/meta/crossplatform.h"
+
 // Array allocation counting, for tests that must prove an operation did or
 // did not allocate.
 //
@@ -177,7 +179,13 @@ void operator delete[](void* block) noexcept {
   if (!block) return;
   auto& state = corvid::tests::details::array_allocations;
   state.deallocations = state.deallocations + 1;
+
+  // gcc -Wmismatched-new-delete: false positive, since the block came from
+  // the `malloc` in the replaced `operator new[]`.
+  PRAGMA_GCC_DIAG(push)
+  PRAGMA_GCC_IGNORED("-Wmismatched-new-delete")
   std::free(block);
+  PRAGMA_GCC_DIAG(pop)
 }
 
 void operator delete[](void* block, size_t) noexcept {

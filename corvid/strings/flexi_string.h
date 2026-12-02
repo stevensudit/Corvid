@@ -855,12 +855,16 @@ public:
   // A `readonly_string` always ends up owning the copy, even when the source
   // is a Static string; you need to explicitly use `borrow_static` or
   // `borrow_unchecked` to avoid this. A null source makes the string null.
+  //
+  // A `ch` of 0 is the NUL character, so `assign(count, 0)` fills with it.
   constexpr basic_flexi_string& assign(basic_flexi_string&& other) noexcept {
     return *this = std::move(other);
   }
   constexpr basic_flexi_string& assign(const value_type* text) {
     return do_assign(oview_t{text});
   }
+  // Reject a literal 0, which would otherwise be accepted as a null `text`.
+  basic_flexi_string& assign(std::integral auto) = delete;
   constexpr basic_flexi_string& assign(const value_type* text, size_t count) {
     return do_assign(oview_t(text, count));
   }
@@ -1253,6 +1257,8 @@ public:
 #pragma region Searching and comparison
 
   // The `compare` overloads of `std::basic_string`.
+  //
+  // A null `text` compares as empty, as it does with `operator==`.
   [[nodiscard]] constexpr int compare(view_t text) const noexcept {
     return view().compare(text);
   }
@@ -1266,19 +1272,25 @@ public:
     return view().compare(pos, count, view_t{text}, text_pos, text_count);
   }
   [[nodiscard]] constexpr int compare(const value_type* text) const {
-    return view().compare(text);
+    return view().compare(oview_t{text}.view());
   }
   [[nodiscard]] constexpr int
   compare(size_t pos, size_t count, const value_type* text) const {
-    return view().compare(pos, count, text);
+    return view().compare(pos, count, oview_t{text}.view());
   }
+  // Reject a literal 0, which would otherwise be accepted as a null `text`.
+  int compare(std::integral auto) const = delete;
+  int compare(size_t pos, size_t count, std::integral auto) const = delete;
   [[nodiscard]] constexpr int compare(size_t pos, size_t count,
       const value_type* text, size_t text_count) const {
-    return view().compare(pos, count, text, text_count);
+    return view().compare(pos, count, oview_t(text, text_count).view());
   }
 
   // Each forwards to the `std::basic_string_view` overload its arguments
   // select.
+  //
+  // An integer argument is a character, as it is for `std::basic_string`, so
+  // `find(0)` looks for the NUL character, just as `find('\0')` does.
   template<typename... Args>
   [[nodiscard]] constexpr auto find(Args&&... args) const
       noexcept(noexcept(view_t{}.find(std::forward<Args>(args)...))) {
@@ -1325,6 +1337,26 @@ public:
       noexcept(noexcept(view_t{}.contains(std::forward<Args>(args)...))) {
     return view().contains(std::forward<Args>(args)...);
   }
+
+  // Reject `nullptr` as the text to look for.
+  template<typename... Args>
+  void find(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void rfind(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void find_first_of(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void find_last_of(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void find_first_not_of(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void find_last_not_of(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void starts_with(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void ends_with(std::nullptr_t, Args&&...) const = delete;
+  template<typename... Args>
+  void contains(std::nullptr_t, Args&&...) const = delete;
 
   // Content comparison with anything that converts to a view.
   //
@@ -1398,6 +1430,8 @@ public:
   {
     return do_append(oview_t{text});
   }
+  // Reject a literal 0, which would otherwise be accepted as a null `text`.
+  basic_flexi_string& append(std::integral auto) = delete;
   constexpr basic_flexi_string& append(const value_type* text, size_t count)
   requires(!is_readonly)
   {
@@ -1473,6 +1507,8 @@ public:
   {
     return do_insert(pos, oview_t{text});
   }
+  // Reject a literal 0, which would otherwise be accepted as a null `text`.
+  basic_flexi_string& insert(size_t pos, std::integral auto) = delete;
   constexpr basic_flexi_string&
   insert(size_t pos, const value_type* text, size_t count)
   requires(!is_readonly)
@@ -1580,6 +1616,11 @@ public:
   {
     return do_replace_at(pos, count, oview_t{text});
   }
+  // Reject a literal 0, which would otherwise be accepted as a null `text`.
+  basic_flexi_string&
+  replace(size_t pos, size_t count, std::integral auto) = delete;
+  basic_flexi_string& replace(StringIterator<value_type> auto first,
+      StringIterator<value_type> auto last, std::integral auto) = delete;
   constexpr basic_flexi_string&
   replace(size_t pos, size_t count, const value_type* text, size_t text_count)
   requires(!is_readonly)
