@@ -39,8 +39,8 @@
 #include <type_traits>
 #include <utility>
 
-#include "flexi_string_concepts.h"
 #include "flexi_string_policy.h"
+#include "flexi_string_concepts.h"
 #include "flexi_string_requests.h"
 #include "flexi_string_storage.h"
 #include "flexi_string_helpers.h"

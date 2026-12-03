@@ -20,8 +20,8 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "flexi_string_policy.h"
 #include "../../meta/concepts.h"
+#include "flexi_string_policy.h"
 
 // Flexi string concepts
 //
@@ -100,8 +100,11 @@ concept ReadOnlyStringOf = CharType<CharT> && requires {
       const CharT>;
 };
 
-// The same for `char`, so that templated code can take `const FlexiString
-// auto&` where it would have taken `const flexi_string&`.
+// Whether `T` is a mutable string over `char` or a read-only one, under any
+// policy.
+//
+// Allows templated code to take `const FlexiString auto&` where it would have
+// taken `const flexi_string&`.
 template<typename T>
 concept FlexiString = FlexiStringOf<T, char>;
 template<typename T>

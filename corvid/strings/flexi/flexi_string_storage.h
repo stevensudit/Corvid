@@ -23,9 +23,9 @@
 #include <string_view>
 #include <type_traits>
 
-#include "flexi_string_concepts.h"
 #include "../string_buffer.h"
 #include "../../meta/concepts.h"
+#include "flexi_string_concepts.h"
 
 // Flexi string storage
 //
