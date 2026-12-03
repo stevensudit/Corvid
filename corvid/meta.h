@@ -16,6 +16,7 @@
 // limitations under the License.
 #pragma once
 #include "meta/crossplatform.h"
+#include "meta/deleters.h"
 #include "meta/traits.h"
 #include "meta/concepts.h"
 #include "meta/enum_math.h"

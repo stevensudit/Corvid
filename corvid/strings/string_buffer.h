@@ -16,14 +16,17 @@
 // limitations under the License.
 
 #pragma once
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include "../meta/concepts.h"
+#include "../meta/deleters.h"
 
 // String buffer
 //
@@ -36,12 +39,6 @@
 namespace corvid { inline namespace stringbuffer {
 
 #pragma region string_buffer
-
-// `no_op_delete` is a deleter that frees nothing, for a `std::unique_ptr` that
-// does not own what it points at.
-struct no_op_delete {
-  constexpr void operator()(const void*) const noexcept {}
-};
 
 // Fwd.
 template<CharType CharT, typename Deleter = std::default_delete<CharT[]>>
@@ -86,6 +83,45 @@ struct string_buffer {
     return {.data{data.release()},
         .string_size = string_size,
         .buffer_size = buffer_size};
+  }
+
+  // Take responsibility for the allocation that `unowned` describes,
+  // returning the same buffer as one that frees it.
+  //
+  // The allocation must be one that `Deleter` can free, and nothing else may
+  // free it.
+  [[nodiscard]] static constexpr string_buffer adopt(
+      string_buffer_unowned<CharT> unowned) noexcept {
+    return {.data{unowned.data.release()},
+        .string_size = unowned.string_size,
+        .buffer_size = unowned.buffer_size};
+  }
+
+  // `overwrite` replaces the text with `count` characters that `write`
+  // produces, and terminates it.
+  //
+  // `write` is handed exactly the characters to produce, none of which is
+  // initialized. `count` must be less than `buffer_size`.
+  constexpr void
+  overwrite(size_t count, std::invocable<std::span<CharT>> auto&& write)
+  requires(!std::is_const_v<CharT>)
+  {
+    assert(count < buffer_size);
+    write(std::span(data.get(), count));
+    data[count] = CharT{};
+    string_size = count;
+  }
+
+  // Replace the text with a copy of `text`, and terminate it.
+  //
+  // The size of `text` must be less than `buffer_size`.
+  constexpr void
+  overwrite(std::basic_string_view<std::remove_const_t<CharT>> text)
+  requires(!std::is_const_v<CharT>)
+  {
+    overwrite(text.size(), [&](std::span<CharT> to) {
+      text.copy(to.data(), to.size());
+    });
   }
 
   auto text() { return std::span{data.get(), string_size}; }

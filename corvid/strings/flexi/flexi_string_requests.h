@@ -86,13 +86,13 @@ borrow_static(const std::basic_string<CharT, std::char_traits<CharT>, Alloc>&
 template<CharType CharT, typename Alloc>
 void borrow_static(
     std::basic_string<CharT, std::char_traits<CharT>, Alloc>&&) = delete;
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 [[nodiscard]] constexpr implementation::static_borrow<
     std::remove_const_t<CharT>>
 borrow_static(const basic_flexi_string<CharT, Policy>& source) noexcept {
   return {source.c_view()};
 }
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 void borrow_static(basic_flexi_string<CharT, Policy>&&) = delete;
 
 // `borrow_unchecked` asks a `readonly_string` to point at `source` without
@@ -124,13 +124,13 @@ borrow_unchecked(const std::basic_string<CharT, std::char_traits<CharT>,
 template<CharType CharT, typename Alloc>
 void borrow_unchecked(
     std::basic_string<CharT, std::char_traits<CharT>, Alloc>&&) = delete;
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 [[nodiscard]] constexpr implementation::unchecked_borrow<
     std::remove_const_t<CharT>>
 borrow_unchecked(const basic_flexi_string<CharT, Policy>& source) noexcept {
   return {source.c_view()};
 }
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 void borrow_unchecked(basic_flexi_string<CharT, Policy>&&) = delete;
 
 #pragma endregion

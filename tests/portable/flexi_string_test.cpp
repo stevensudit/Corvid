@@ -217,6 +217,12 @@ concept can_be_string_char = requires { typename basic_flexi_string<T>; };
 template<typename T>
 concept can_be_buffer_char = requires { typename string_buffer<T>; };
 
+// Whether the text of a `Buffer` can be written through `overwrite`.
+template<typename Buffer>
+concept can_overwrite = requires(Buffer buffer) {
+  buffer.overwrite(size_t{}, [](auto) {});
+};
+
 // Whether an `L` can be compared with an `R`.
 template<typename L, typename R>
 concept can_compare = requires(const L& l, const R& r) { l == r; };
@@ -564,6 +570,14 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(
       std::same_as<decltype(std::declval<string_buffer<C>&>().release()),
           string_buffer_unowned<C>>);
+  static_assert(std::same_as<decltype(string_buffer<const C>::adopt(
+                                 string_buffer_unowned<const C>{})),
+      string_buffer<const C>>);
+
+  // The text of a const buffer cannot be written.
+  static_assert(can_overwrite<string_buffer<C>>);
+  static_assert(can_overwrite<string_buffer_unowned<C>>);
+  static_assert(!can_overwrite<string_buffer<const C>>);
 
   // The character type is one that `std::char_traits` supports, and may be
   // const.
@@ -2569,20 +2583,51 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(view_t(buffer.data.get(), buffer.string_size) == fox);
   }
   // `release` gives up the allocation. The buffer is left null, and what it
-  // returns describes the allocation without freeing it.
+  // returns describes the allocation without freeing it. `adopt` is the way
+  // back, and what it returns frees the allocation.
   if (true) {
     auto buffer = make_buffer<C>(fox, 64);
     auto* const data = buffer.data.get();
-    bool is_described{};
+    string_buffer_unowned<C> unowned;
     CHECK(counts_in([&] {
-      const string_buffer_unowned<const C> unowned = buffer.release();
-      is_described =
-          (unowned.data.get() == data) &&
-          (unowned.string_size == fox.size()) && (unowned.buffer_size == 64);
+      const string_buffer_unowned<C> dropped{.data{data}};
+      unowned = buffer.release();
     }) == none);
-    CHECK(is_described);
     CHECK_FALSE(buffer.data);
-    const std::unique_ptr<C[]> owner{data};
+    CHECK(unowned.data.get() == data);
+    CHECK(unowned.string_size == fox.size());
+    CHECK(unowned.buffer_size == 64);
+    CHECK(counts_in([&] {
+      const auto owner = string_buffer<C>::adopt(std::move(unowned));
+      buffer.string_size = owner.string_size;
+    }) == allocation_counts{0, 1});
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    CHECK_FALSE(unowned.data);
+    CHECK(buffer.string_size == fox.size());
+  }
+  // `overwrite` writes the text and its terminator, from a view or through a
+  // callable that is handed exactly the characters to produce.
+  if (true) {
+    auto buffer = make_buffer<C>(TXT("abc"), 8);
+    buffer.overwrite(fox.substr(0, 3));
+    CHECK(buffer.string_size == 3);
+    CHECK(buffer.buffer_size == 8);
+    CHECK(view_t(buffer.data.get(), 3) == TXT("the"));
+    CHECK(buffer.data[3] == C{});
+
+    size_t offered{};
+    buffer.overwrite(7, [&](std::span<C> to) {
+      offered = to.size();
+      std::ranges::fill(to, CHR('x'));
+    });
+    CHECK(offered == 7);
+    CHECK(buffer.string_size == 7);
+    CHECK(view_t(buffer.data.get(), 7) == TXT("xxxxxxx"));
+    CHECK(buffer.data[7] == C{});
+
+    buffer.overwrite(view_t{});
+    CHECK(buffer.string_size == 0);
+    CHECK(buffer.data[0] == C{});
   }
   // A buffer goes around: out of one string, into another, and into the
   // other family.

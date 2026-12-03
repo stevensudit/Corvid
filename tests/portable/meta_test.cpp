@@ -817,6 +817,31 @@ TEST_CASE("MaybeTypes", "[MetaTest]") {
 }
 
 #pragma endregion
+#pragma region NoOpDelete
+
+TEST_CASE("NoOpDelete", "[MetaTest]") {
+  static_assert(std::is_empty_v<no_op_delete>);
+  static_assert(sizeof(std::unique_ptr<int, no_op_delete>) == sizeof(int*));
+  static_assert(!std::convertible_to<std::unique_ptr<int>,
+      std::unique_ptr<int, no_op_delete>>);
+  static_assert(!std::convertible_to<std::unique_ptr<int, no_op_delete>,
+      std::unique_ptr<int>>);
+
+  // The pointer is carried and nothing is freed, so it can point at a local,
+  // a const one or an array element included.
+  auto value = 5;
+  const int values[]{1, 2, 3};
+  if (true) {
+    const std::unique_ptr<int, no_op_delete> one{&value};
+    const std::unique_ptr<const int[], no_op_delete> many{values};
+    CHECK(one.get() == &value);
+    CHECK(many[2] == 3);
+  }
+  CHECK(value == 5);
+  CHECK(values[0] == 1);
+}
+
+#pragma endregion
 
 // address_forwarder
 

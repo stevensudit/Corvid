@@ -196,7 +196,7 @@ public:
   // A value in the inline buffer of `other` is copied to this one, and
   // anything else keeps its address. Whatever this storage held is forgotten,
   // not freed.
-  template<typename OtherCharT>
+  template<CharType OtherCharT>
   constexpr void
   take(flexi_string_storage<OtherCharT, InlineCapacity>& other) noexcept {
     if (other.is_null()) {

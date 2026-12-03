@@ -75,7 +75,7 @@ namespace details {
 // Any other type has none.
 template<typename T>
 struct flexi_string_char {};
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 struct flexi_string_char<basic_flexi_string<CharT, Policy>> {
   using type = CharT;
 };

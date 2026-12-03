@@ -28,10 +28,10 @@
 #include <istream>
 #include <iterator>
 #include <locale>
-#include <memory>
 #include <optional>
 #include <ostream>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
@@ -804,8 +804,7 @@ public:
   [[nodiscard]] constexpr string_buffer<CharT> detach() {
     if (null()) return {};
     if (!st_.is_owned()) help::make_owned(st_);
-    string_buffer<CharT> buffer{std::unique_ptr<CharT[]>{st_.data()}, size(),
-        capacity() + 1};
+    auto buffer = string_buffer<CharT>::adopt(st_.owned_buffer());
     st_.become_null();
     return buffer;
   }
@@ -1515,8 +1514,8 @@ private:
       return *this;
     }
     if constexpr (is_readonly) {
-      return do_store(text.size(), [&](value_type* to) {
-        help::move_chars(to, text.data(), text.size());
+      return do_store(text.size(), [&](std::span<value_type> to) {
+        help::move_chars(to.data(), text.data(), to.size());
       });
     } else {
       return do_replace(0, size(), text);
@@ -1526,8 +1525,8 @@ private:
   // Replace the value with `count` copies of `ch`.
   constexpr basic_flexi_string& do_assign_fill(size_t count, value_type ch) {
     if constexpr (is_readonly) {
-      return do_store(count, [&](value_type* to) {
-        help::fill_chars(to, count, ch);
+      return do_store(count, [&](std::span<value_type> to) {
+        help::fill_chars(to.data(), to.size(), ch);
       });
     } else {
       return do_replace_fill(0, size(), count, ch);
@@ -1536,7 +1535,7 @@ private:
 
   // Store a new value of `count` characters, which `write` produces.
   constexpr basic_flexi_string&
-  do_store(size_t count, std::invocable<value_type*> auto&& write)
+  do_store(size_t count, std::invocable<std::span<value_type>> auto&& write)
   requires is_readonly
   {
     help::store(st_, count, write);
@@ -1570,8 +1569,7 @@ private:
     }
 
     if constexpr (!std::is_const_v<Element>) buffer.data[count] = value_type{};
-    help::release(st_);
-    st_.become_owned(buffer.release());
+    help::replace_buffer(st_, std::move(buffer));
     return true;
   }
 
@@ -1627,16 +1625,10 @@ private:
     const auto tail = old.size() - pos - removed;
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
-      const view_t kept(old.data(), old.size());
-      auto fresh = help::allocate(help::calc_growth(old_capacity, new_size));
-      help::copy_chars(fresh.data.get(), kept.substr(0, pos));
-      help::copy_chars(fresh.data.get() + pos, text);
-      help::copy_chars(fresh.data.get() + pos + added,
-          kept.substr(pos + removed));
-      fresh.data[new_size] = value_type{};
-      fresh.string_size = new_size;
-      help::release(st_);
-      st_.become_owned(fresh.release());
+      help::replace_in_fresh(st_, help::calc_growth(old_capacity, new_size),
+          pos, removed, added, [&](std::span<value_type> to) {
+            help::copy_chars(to.data(), text);
+          });
       return *this;
     }
 
@@ -1648,8 +1640,8 @@ private:
       help::copy_chars(hole, text);
     } else if consteval {
       // The pointers cannot be compared, so work from a copy of the source.
-      const auto copy = help::allocate(added);
-      help::copy_chars(copy.data.get(), text);
+      auto copy = help::allocate(added);
+      copy.overwrite(text);
       help::move_chars(hole + added, hole + removed, tail);
       help::copy_chars(hole, view_t(copy.data.get(), added));
     } else {
@@ -1674,16 +1666,10 @@ private:
     const auto tail = old.size() - pos - removed;
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
-      const view_t kept(old.data(), old.size());
-      auto fresh = help::allocate(help::calc_growth(old_capacity, new_size));
-      help::copy_chars(fresh.data.get(), kept.substr(0, pos));
-      help::fill_chars(fresh.data.get() + pos, added, ch);
-      help::copy_chars(fresh.data.get() + pos + added,
-          kept.substr(pos + removed));
-      fresh.data[new_size] = value_type{};
-      fresh.string_size = new_size;
-      help::release(st_);
-      st_.become_owned(fresh.release());
+      help::replace_in_fresh(st_, help::calc_growth(old_capacity, new_size),
+          pos, removed, added, [&](std::span<value_type> to) {
+            help::fill_chars(to.data(), to.size(), ch);
+          });
       return *this;
     }
 
@@ -1730,7 +1716,7 @@ constexpr size_t erase_if(basic_flexi_string<CharT, Policy>& s, Pred pred) {
 
 // Both families keep a terminator after their characters, so a
 // `basic_cstring_view` accepts either without a check.
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 constexpr bool is_terminated_string_v<basic_flexi_string<CharT, Policy>> =
     true;
 
@@ -1800,7 +1786,7 @@ requires std::ranges::input_range<S> && std::same_as<S, std::remove_cvref_t<S>>
 constexpr std::range_format std::format_kind<S> = std::range_format::disabled;
 
 // Format as the view, with a null string as an empty field.
-template<typename CharT, corvid::flexi_string_policy Policy>
+template<corvid::CharType CharT, corvid::flexi_string_policy Policy>
 struct std::formatter<corvid::basic_flexi_string<CharT, Policy>,
     std::remove_const_t<CharT>>
     : corvid::nullable_formatter<
@@ -1821,7 +1807,7 @@ struct std::formatter<corvid::basic_flexi_string<CharT, Policy>,
 
 // Hash as the view, so that a string hashes the same as the
 // `std::basic_string_view` it compares equal to, with null and empty alike.
-template<typename CharT, corvid::flexi_string_policy Policy>
+template<corvid::CharType CharT, corvid::flexi_string_policy Policy>
 struct std::hash<corvid::basic_flexi_string<CharT, Policy>> {
   [[nodiscard]] size_t operator()(
       const corvid::basic_flexi_string<CharT, Policy>& s) const noexcept {

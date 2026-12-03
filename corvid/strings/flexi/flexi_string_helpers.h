@@ -25,11 +25,13 @@
 #include <istream>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "flexi_string_concepts.h"
 #include "flexi_string_policy.h"
@@ -229,24 +231,13 @@ struct flexi_string_helpers {
   // Allocate a buffer with room for `capacity` characters and a terminator,
   // none of them initialized.
   //
-  // Its `string_size` is 0, for the caller to set once the characters are
-  // written.
+  // Its `string_size` is 0.
   [[nodiscard]] static constexpr string_buffer<value_type> allocate(
       size_t capacity) {
     check_length(capacity);
     return {.data = std::make_unique_for_overwrite<value_type[]>(capacity + 1),
         .string_size = 0,
         .buffer_size = capacity + 1};
-  }
-
-  // Free a buffer that `allocate` returned and the caller has released.
-  static constexpr void deallocate(const value_type* buffer) noexcept {
-    // gcc -Wfree-nonheap-object: false positive, since a borrowed string is
-    // never owned.
-    PRAGMA_GCC_DIAG(push)
-    PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
-    delete[] buffer;
-    PRAGMA_GCC_DIAG(pop)
   }
 
 #pragma endregion
@@ -256,7 +247,24 @@ struct flexi_string_helpers {
   //
   // The caller moves `st` to a new state next.
   static constexpr void release(const storage_t& st) noexcept {
-    if (st.is_owned()) deallocate(st.data());
+    // gcc -Wfree-nonheap-object: false positive, since a borrowed string is
+    // never owned.
+    PRAGMA_GCC_DIAG(push)
+    PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
+    if (st.is_owned()) {
+      // The buffer is freed when its owner is destroyed.
+      const auto owner = string_buffer<CharT>::adopt(st.owned_buffer());
+    }
+    PRAGMA_GCC_DIAG(pop)
+  }
+
+  // Make `st` own `fresh`, freeing a buffer that it owned before.
+  //
+  // `fresh` must be terminated and large enough for `st` to own.
+  static constexpr void
+  replace_buffer(storage_t& st, string_buffer<CharT> fresh) noexcept {
+    release(st);
+    st.become_owned(fresh.release());
   }
 
   // Whether `borrower` borrows characters that `owner` holds in its inline
@@ -291,13 +299,30 @@ struct flexi_string_helpers {
   // `capacity` must be at least the size of the value. A buffer that `st`
   // owned is freed.
   static constexpr void reallocate(storage_t& st, size_t capacity) {
+    auto fresh = allocate(capacity);
+    fresh.overwrite(st.view());
+    replace_buffer(st, std::move(fresh));
+  }
+
+  // Replace the `removed` characters at `pos` with `added` characters that
+  // `write` produces, building the result in a fresh dynamic buffer with room
+  // for `capacity` characters, which `st` then owns.
+  //
+  // `write` is handed exactly the characters to produce, and may read from the
+  // current value, which is freed only afterwards. `pos` and `removed` must be
+  // within the value, and `capacity` must be at least the size of the result.
+  static constexpr void replace_in_fresh(storage_t& st, size_t capacity,
+      size_t pos, size_t removed, size_t added,
+      std::invocable<std::span<value_type>> auto&& write) {
     const auto kept = st.view();
     auto fresh = allocate(capacity);
-    copy_chars(fresh.data.get(), kept);
-    fresh.data[kept.size()] = value_type{};
-    fresh.string_size = kept.size();
-    release(st);
-    st.become_owned(fresh.release());
+    fresh.overwrite(kept.size() - removed + added,
+        [&](std::span<value_type> to) {
+          copy_chars(to.data(), kept.substr(0, pos));
+          write(to.subspan(pos, added));
+          copy_chars(to.data() + pos + added, kept.substr(pos + removed));
+        });
+    replace_buffer(st, std::move(fresh));
   }
 
   // Copy a value that is inline or borrowed into a dynamic buffer that `st`
@@ -313,8 +338,8 @@ struct flexi_string_helpers {
   // value goes to the inline buffer when it fits and the string is null or
   // already inline, and to a fresh dynamic buffer otherwise. `write` may read
   // from the string's current value, which is released only afterwards.
-  static constexpr void
-  store(storage_t& st, size_t count, std::invocable<value_type*> auto&& write)
+  static constexpr void store(storage_t& st, size_t count,
+      std::invocable<std::span<value_type>> auto&& write)
   requires is_readonly
   {
     if (!count) {
@@ -324,15 +349,12 @@ struct flexi_string_helpers {
                (count <= inline_buffer_capacity))
     {
       auto* const buffer = st.become_inline(count);
-      write(buffer);
+      write(std::span(buffer, count));
       buffer[count] = value_type{};
     } else {
       auto fresh = allocate(std::max(count, calc_min_allocated_capacity()));
-      write(fresh.data.get());
-      fresh.data[count] = value_type{};
-      fresh.string_size = count;
-      release(st);
-      st.become_owned(fresh.release());
+      fresh.overwrite(count, write);
+      replace_buffer(st, std::move(fresh));
     }
   }
 

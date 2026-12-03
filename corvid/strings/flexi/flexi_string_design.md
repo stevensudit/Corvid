@@ -47,7 +47,7 @@ Non-goals:
 ## 3. Types and template shape
 
 ```cpp
-template<typename CharT,                       // const-qualified => read-only
+template<CharType CharT,                       // const-qualified => read-only
     flexi_string_policy Policy = flexi_string_policy::basic>
 class basic_flexi_string;
 
@@ -423,15 +423,15 @@ A templated free function that decides whether an object counts as a null string
 The string's buffer can be handed in and out. `string_buffer` is the exchange currency and the public face of the buffer. It is not the internal representation.
 
 ```cpp
-template<CharType T, typename Deleter = std::default_delete<T[]>>
+template<CharType CharT, typename Deleter = std::default_delete<CharT[]>>
 struct string_buffer {
-  std::unique_ptr<T[], Deleter> data;
+  std::unique_ptr<CharT[], Deleter> data;
   size_t string_size{};  // characters in use, excluding the terminator
   size_t buffer_size{};  // elements in the allocation
 };
 
-template<CharType T>
-using string_buffer_unowned = string_buffer<T, no_op_delete>;
+template<CharType CharT>
+using string_buffer_unowned = string_buffer<CharT, no_op_delete>;
 ```
 
 - **A plain move-only aggregate**, constructible from raw parts.
@@ -439,7 +439,8 @@ using string_buffer_unowned = string_buffer<T, no_op_delete>;
 - **A null `data` is a null string, whatever the sizes say.** They are never read. A `string_buffer` that has been moved from is therefore a valid null buffer, and attaching it makes the string null.
 - **Allocation contract.** The string allocates with `new value_type[buffer_size]`, so the default deleter is exactly paired. In v1, the string accepts only the default deleter.
 - **`string_buffer<char>` converts implicitly to `string_buffer<const char>`**, and not the reverse, mirroring `unique_ptr<char[]>` and `unique_ptr<const char[]>`. The conversion keeps the deleter.
-- **`string_buffer_unowned<T>` is the same three members with a deleter that frees nothing.** It describes a buffer that something else is responsible for. `release()` turns an owning buffer into an unowned one and leaves the owning one null, as `unique_ptr::release` does. Nothing converts an unowned buffer into an owning one, so neither family can `attach` one.
+- **`string_buffer_unowned<CharT>` is the same three members with a deleter that frees nothing.** It describes a buffer that something else is responsible for. `release()` turns an owning buffer into an unowned one and leaves the owning one null, as `unique_ptr::release` does. No conversion turns an unowned buffer into an owning one, so neither family can `attach` one. The way back is the named factory `string_buffer<CharT>::adopt(unowned)`, which is a promise by the caller that the allocation is the deleter's to free and that nothing else frees it.
+- **`overwrite` writes the text of a mutable buffer.** `overwrite(count, write)` hands `write` a span of exactly `count` characters to produce, then writes the terminator and sets `string_size`. `overwrite(text)` copies a view the same way. The span, in place of a bare pointer, tells the callback how much it may write.
 
 ### Which family takes which buffer
 
