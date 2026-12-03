@@ -423,19 +423,23 @@ A templated free function that decides whether an object counts as a null string
 The string's buffer can be handed in and out. `string_buffer` is the exchange currency and the public face of the buffer. It is not the internal representation.
 
 ```cpp
-template<typename T, typename Deleter = std::default_delete<T[]>>
+template<CharType T, typename Deleter = std::default_delete<T[]>>
 struct string_buffer {
   std::unique_ptr<T[], Deleter> data;
   size_t string_size{};  // characters in use, excluding the terminator
   size_t buffer_size{};  // elements in the allocation
 };
+
+template<CharType T>
+using string_buffer_unowned = string_buffer<T, no_op_delete>;
 ```
 
 - **A plain move-only aggregate**, constructible from raw parts.
 - **Requirements on a non-null buffer.** `buffer_size` is the full size of the allocation. Nothing can check that, and overstating it is undefined behavior. `string_size < buffer_size`, so that there is always room for a terminator, and this is checked.
 - **A null `data` is a null string, whatever the sizes say.** They are never read. A `string_buffer` that has been moved from is therefore a valid null buffer, and attaching it makes the string null.
 - **Allocation contract.** The string allocates with `new value_type[buffer_size]`, so the default deleter is exactly paired. In v1, the string accepts only the default deleter.
-- **`string_buffer<char>` converts implicitly to `string_buffer<const char>`**, and not the reverse, mirroring `unique_ptr<char[]>` and `unique_ptr<const char[]>`.
+- **`string_buffer<char>` converts implicitly to `string_buffer<const char>`**, and not the reverse, mirroring `unique_ptr<char[]>` and `unique_ptr<const char[]>`. The conversion keeps the deleter.
+- **`string_buffer_unowned<T>` is the same three members with a deleter that frees nothing.** It describes a buffer that something else is responsible for. `release()` turns an owning buffer into an unowned one and leaves the owning one null, as `unique_ptr::release` does. Nothing converts an unowned buffer into an owning one, so neither family can `attach` one.
 
 ### Which family takes which buffer
 

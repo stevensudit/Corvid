@@ -211,6 +211,12 @@ concept can_attach = requires(S s, Buffer buffer) {
   s.attach(std::move(buffer));
 };
 
+// Whether `T` can be the character type of a string, or of a buffer.
+template<typename T>
+concept can_be_string_char = requires { typename basic_flexi_string<T>; };
+template<typename T>
+concept can_be_buffer_char = requires { typename string_buffer<T>; };
+
 // Whether an `L` can be compared with an `R`.
 template<typename L, typename R>
 concept can_compare = requires(const L& l, const R& r) { l == r; };
@@ -537,6 +543,40 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(!std::constructible_from<FS, string_buffer<const C>>);
   static_assert(std::constructible_from<FS, string_buffer<C>>);
   static_assert(!std::convertible_to<string_buffer<C>, FS>);
+
+  // An unowned buffer never becomes an owning one, nor the reverse, so
+  // neither family adopts one.
+  static_assert(std::convertible_to<string_buffer_unowned<C>,
+      string_buffer_unowned<const C>>);
+  static_assert(!std::convertible_to<string_buffer_unowned<const C>,
+      string_buffer_unowned<C>>);
+  static_assert(
+      !std::convertible_to<string_buffer_unowned<C>, string_buffer<C>>);
+  static_assert(
+      !std::convertible_to<string_buffer_unowned<C>, string_buffer<const C>>);
+  static_assert(
+      !std::convertible_to<string_buffer<C>, string_buffer_unowned<C>>);
+  static_assert(
+      !std::convertible_to<string_buffer<C>, string_buffer_unowned<const C>>);
+  static_assert(!can_attach<FS, string_buffer_unowned<C>>);
+  static_assert(!can_attach<RS, string_buffer_unowned<C>>);
+  static_assert(!can_attach<RS, string_buffer_unowned<const C>>);
+  static_assert(
+      std::same_as<decltype(std::declval<string_buffer<C>&>().release()),
+          string_buffer_unowned<C>>);
+
+  // The character type is one that `std::char_traits` supports, and may be
+  // const.
+  //
+  // Naming `basic_flexi_string<int>` is rejected with "constraints not
+  // satisfied for class template 'basic_flexi_string' [with CharT = int ...]",
+  // and `string_buffer<int>` likewise.
+  static_assert(can_be_string_char<C> && can_be_string_char<const C>);
+  static_assert(can_be_buffer_char<C> && can_be_buffer_char<const C>);
+  static_assert(!can_be_string_char<int> && !can_be_buffer_char<int>);
+  static_assert(!can_be_string_char<unsigned char>);
+  static_assert(!can_be_buffer_char<unsigned char>);
+  static_assert(!can_be_string_char<C*> && !can_be_buffer_char<C*>);
 
   // Neither family compares with `nullptr` itself.
   static_assert(!can_compare<FS, std::nullptr_t>);
@@ -2527,6 +2567,22 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(buffer.buffer_size == capacity + 1);
     CHECK(buffer.data[buffer.string_size] == C{});
     CHECK(view_t(buffer.data.get(), buffer.string_size) == fox);
+  }
+  // `release` gives up the allocation. The buffer is left null, and what it
+  // returns describes the allocation without freeing it.
+  if (true) {
+    auto buffer = make_buffer<C>(fox, 64);
+    auto* const data = buffer.data.get();
+    bool is_described{};
+    CHECK(counts_in([&] {
+      const string_buffer_unowned<const C> unowned = buffer.release();
+      is_described =
+          (unowned.data.get() == data) &&
+          (unowned.string_size == fox.size()) && (unowned.buffer_size == 64);
+    }) == none);
+    CHECK(is_described);
+    CHECK_FALSE(buffer.data);
+    const std::unique_ptr<C[]> owner{data};
   }
   // A buffer goes around: out of one string, into another, and into the
   // other family.

@@ -135,10 +135,8 @@ inline namespace flexistring {
 // fits the inline buffer and the rule above allows it.
 //
 // If a member throws, the string is unchanged.
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 class basic_flexi_string {
-  static_assert(CharType<std::remove_const_t<CharT>>,
-      "the character type must be a CharType, const-qualified or not");
   static_assert(Policy.storage == storage_policy::inline_or_dynamic,
       "only the inline-or-dynamic storage policy is implemented");
   static_assert(Policy.overflow == string_overflow::grow,
@@ -189,7 +187,7 @@ private:
       "a buffer too small to be owned must fit the inline buffer");
 
   // Private access between the two families and between policies.
-  template<typename OtherCharT, flexi_string_policy OtherPolicy>
+  template<CharType OtherCharT, flexi_string_policy OtherPolicy>
   friend class basic_flexi_string;
 
 #pragma endregion
@@ -363,7 +361,7 @@ public:
   constexpr basic_flexi_string& operator=(
       basic_flexi_string&& other) noexcept {
     if (this == &other) return *this;
-    assert(!helper_t::does_borrow_from(other.st_, st_));
+    assert(!help::does_borrow_from(other.st_, st_));
     help::release(st_);
     st_.take(other.st_);
     return *this;
@@ -417,7 +415,7 @@ public:
   // which are those of the `std::basic_string` overload set.
   //
   // A `readonly_string` always ends up owning the copy, even when the source
-  // is a Static string; you need to explicitly use `borrow_static` or
+  // is a Static string, so you need to explicitly use `borrow_static` or
   // `borrow_unchecked` to avoid this. A null source makes the string null.
   //
   // A `ch` of 0 is the NUL character, so `assign(count, 0)` fills with it.
@@ -470,8 +468,8 @@ public:
   constexpr void swap(basic_flexi_string& other) noexcept {
     // Check for edge case where one string borrows from the inline buffer of
     // the other.
-    assert(!helper_t::does_borrow_from_inline(other.st_, st_));
-    assert(!helper_t::does_borrow_from_inline(st_, other.st_));
+    assert(!help::does_borrow_from_inline(other.st_, st_));
+    assert(!help::does_borrow_from_inline(st_, other.st_));
     basic_flexi_string held{std::move(*this)};
     *this = std::move(other);
     other = std::move(held);
@@ -686,12 +684,7 @@ public:
     if (null() && (count <= inline_buffer_capacity)) {
       st_.become_inline(0)[0] = value_type{};
     } else if (count > capacity()) {
-      const auto kept = st_.view();
-      auto fresh = help::allocate(count);
-      help::copy_chars(fresh.get(), kept);
-      fresh[kept.size()] = value_type{};
-      help::release(st_);
-      st_.become_owned(fresh.release(), kept.size(), count);
+      help::reallocate(st_, count);
     }
   }
 
@@ -1303,13 +1296,8 @@ public:
   {
     help::check_length(count);
     if (null() && (count <= inline_buffer_capacity)) st_.become_inline(0);
-    if (const auto old_capacity = capacity(); count > old_capacity) {
-      const auto fresh_capacity = help::calc_growth(old_capacity, count);
-      auto fresh = help::allocate(fresh_capacity);
-      help::copy_chars(fresh.get(), st_.view());
-      help::release(st_);
-      st_.become_owned(fresh.release(), count, fresh_capacity);
-    }
+    if (const auto old_capacity = capacity(); count > old_capacity)
+      help::reallocate(st_, help::calc_growth(old_capacity, count));
     auto* const buffer = st_.data();
     st_.set_size(count);
     buffer[count] = value_type{};
@@ -1583,7 +1571,7 @@ private:
 
     if constexpr (!std::is_const_v<Element>) buffer.data[count] = value_type{};
     help::release(st_);
-    st_.become_owned(buffer.data.release(), count, buffer.buffer_size - 1);
+    st_.become_owned(buffer.release());
     return true;
   }
 
@@ -1640,14 +1628,15 @@ private:
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
       const view_t kept(old.data(), old.size());
-      const auto fresh_capacity = help::calc_growth(old_capacity, new_size);
-      auto fresh = help::allocate(fresh_capacity);
-      help::copy_chars(fresh.get(), kept.substr(0, pos));
-      help::copy_chars(fresh.get() + pos, text);
-      help::copy_chars(fresh.get() + pos + added, kept.substr(pos + removed));
-      fresh[new_size] = value_type{};
+      auto fresh = help::allocate(help::calc_growth(old_capacity, new_size));
+      help::copy_chars(fresh.data.get(), kept.substr(0, pos));
+      help::copy_chars(fresh.data.get() + pos, text);
+      help::copy_chars(fresh.data.get() + pos + added,
+          kept.substr(pos + removed));
+      fresh.data[new_size] = value_type{};
+      fresh.string_size = new_size;
       help::release(st_);
-      st_.become_owned(fresh.release(), new_size, fresh_capacity);
+      st_.become_owned(fresh.release());
       return *this;
     }
 
@@ -1660,9 +1649,9 @@ private:
     } else if consteval {
       // The pointers cannot be compared, so work from a copy of the source.
       const auto copy = help::allocate(added);
-      help::copy_chars(copy.get(), text);
+      help::copy_chars(copy.data.get(), text);
       help::move_chars(hole + added, hole + removed, tail);
-      help::copy_chars(hole, view_t(copy.get(), added));
+      help::copy_chars(hole, view_t(copy.data.get(), added));
     } else {
       help::replace_from_self(hole, removed, text.data(), added, tail);
     }
@@ -1686,14 +1675,15 @@ private:
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
       const view_t kept(old.data(), old.size());
-      const auto fresh_capacity = help::calc_growth(old_capacity, new_size);
-      auto fresh = help::allocate(fresh_capacity);
-      help::copy_chars(fresh.get(), kept.substr(0, pos));
-      help::fill_chars(fresh.get() + pos, added, ch);
-      help::copy_chars(fresh.get() + pos + added, kept.substr(pos + removed));
-      fresh[new_size] = value_type{};
+      auto fresh = help::allocate(help::calc_growth(old_capacity, new_size));
+      help::copy_chars(fresh.data.get(), kept.substr(0, pos));
+      help::fill_chars(fresh.data.get() + pos, added, ch);
+      help::copy_chars(fresh.data.get() + pos + added,
+          kept.substr(pos + removed));
+      fresh.data[new_size] = value_type{};
+      fresh.string_size = new_size;
       help::release(st_);
-      st_.become_owned(fresh.release(), new_size, fresh_capacity);
+      st_.become_owned(fresh.release());
       return *this;
     }
 

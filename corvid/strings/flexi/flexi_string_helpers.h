@@ -36,6 +36,8 @@
 #include "flexi_string_storage.h"
 #include "../cstring_view.h"
 #include "../opt_string_view.h"
+#include "../string_buffer.h"
+#include "../../meta/concepts.h"
 #include "../../meta/crossplatform.h"
 
 // Flexi string helpers
@@ -55,7 +57,7 @@ namespace corvid { inline namespace flexistring { namespace implementation {
 //
 // Its parameters are those of the string it serves, so that the two agree on
 // the character type, the family and the inline capacity.
-template<typename CharT, flexi_string_policy Policy>
+template<CharType CharT, flexi_string_policy Policy>
 struct flexi_string_helpers {
 #pragma region Types
 
@@ -226,10 +228,15 @@ struct flexi_string_helpers {
 
   // Allocate a buffer with room for `capacity` characters and a terminator,
   // none of them initialized.
-  [[nodiscard]] static constexpr std::unique_ptr<value_type[]> allocate(
+  //
+  // Its `string_size` is 0, for the caller to set once the characters are
+  // written.
+  [[nodiscard]] static constexpr string_buffer<value_type> allocate(
       size_t capacity) {
     check_length(capacity);
-    return std::make_unique_for_overwrite<value_type[]>(capacity + 1);
+    return {.data = std::make_unique_for_overwrite<value_type[]>(capacity + 1),
+        .string_size = 0,
+        .buffer_size = capacity + 1};
   }
 
   // Free a buffer that `allocate` returned and the caller has released.
@@ -278,16 +285,25 @@ struct flexi_string_helpers {
       st.become_inline(0)[0] = value_type{};
   }
 
+  // Move the value of `st` to a fresh dynamic buffer with room for `capacity`
+  // characters, which `st` then owns.
+  //
+  // `capacity` must be at least the size of the value. A buffer that `st`
+  // owned is freed.
+  static constexpr void reallocate(storage_t& st, size_t capacity) {
+    const auto kept = st.view();
+    auto fresh = allocate(capacity);
+    copy_chars(fresh.data.get(), kept);
+    fresh.data[kept.size()] = value_type{};
+    fresh.string_size = kept.size();
+    release(st);
+    st.become_owned(fresh.release());
+  }
+
   // Copy a value that is inline or borrowed into a dynamic buffer that `st`
   // owns.
   static constexpr void make_owned(storage_t& st) {
-    const auto kept = st.view();
-    const auto count = kept.size();
-    const auto fresh_capacity = std::max(count, calc_min_allocated_capacity());
-    auto fresh = allocate(fresh_capacity);
-    copy_chars(fresh.get(), kept);
-    fresh[count] = value_type{};
-    st.become_owned(fresh.release(), count, fresh_capacity);
+    reallocate(st, std::max(st.size(), calc_min_allocated_capacity()));
   }
 
   // Store a new value of `count` characters in `st`, which belongs to a
@@ -311,13 +327,12 @@ struct flexi_string_helpers {
       write(buffer);
       buffer[count] = value_type{};
     } else {
-      const auto fresh_capacity =
-          std::max(count, calc_min_allocated_capacity());
-      auto fresh = allocate(fresh_capacity);
-      write(fresh.get());
-      fresh[count] = value_type{};
+      auto fresh = allocate(std::max(count, calc_min_allocated_capacity()));
+      write(fresh.data.get());
+      fresh.data[count] = value_type{};
+      fresh.string_size = count;
       release(st);
-      st.become_owned(fresh.release(), count, fresh_capacity);
+      st.become_owned(fresh.release());
     }
   }
 

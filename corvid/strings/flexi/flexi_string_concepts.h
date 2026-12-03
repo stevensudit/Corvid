@@ -58,7 +58,7 @@ enum class borrow_type : uint8_t { unchecked_borrow, static_borrow };
 #pragma endregion
 #pragma region Forward declarations
 
-template<typename CharT,
+template<CharType CharT,
     flexi_string_policy Policy = flexi_string_policy::basic>
 class basic_flexi_string;
 

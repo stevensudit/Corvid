@@ -24,6 +24,8 @@
 #include <type_traits>
 
 #include "flexi_string_concepts.h"
+#include "../string_buffer.h"
+#include "../../meta/concepts.h"
 
 // Flexi string storage
 //
@@ -52,7 +54,7 @@ namespace corvid { inline namespace flexistring { namespace implementation {
 // The pointer is null for a null string and points at `buf_` in inline mode.
 // Otherwise `cap_` is 0 for a Static borrow, 1 for an Unchecked one, and the
 // capacity of an owned buffer, which is therefore at least 2.
-template<typename CharT, size_t InlineCapacity>
+template<CharType CharT, size_t InlineCapacity>
 class flexi_string_storage {
   static constexpr size_t static_borrow_flag = 0;
   static constexpr size_t unchecked_borrow_flag = 1;
@@ -115,6 +117,13 @@ public:
     return is_owned() ? cap_ : size_;
   }
 
+  // The dynamic buffer of a string that owns one.
+  [[nodiscard]] constexpr string_buffer_unowned<CharT>
+  owned_buffer() const noexcept {
+    assert(is_owned());
+    return {.data{ptr_}, .string_size = size_, .buffer_size = cap_ + 1};
+  }
+
 #pragma endregion
 #pragma region Transitions
 
@@ -143,14 +152,14 @@ public:
     return buf_;
   }
 
-  // Own `buffer`, which holds `size` characters and has room for `capacity`
-  // of them, plus the terminator.
-  constexpr void
-  become_owned(CharT* buffer, size_t size, size_t capacity) noexcept {
-    assert(buffer && (size <= capacity) && (capacity >= min_owned_capacity));
-    ptr_ = buffer;
-    size_ = size;
-    cap_ = capacity;
+  // Own `buffer`, which must have room for `min_owned_capacity` characters
+  // and a terminator.
+  constexpr void become_owned(string_buffer_unowned<CharT> buffer) noexcept {
+    assert(buffer.data && (buffer.string_size < buffer.buffer_size) &&
+           (buffer.buffer_size > min_owned_capacity));
+    ptr_ = buffer.data.get();
+    size_ = buffer.string_size;
+    cap_ = buffer.buffer_size - 1;
   }
 
   // Borrow `text`, under the promise that `borrow` names.
@@ -196,7 +205,7 @@ public:
       const auto size = other.size();
       traits_type::copy(become_inline(size), other.data(), size + 1);
     } else if (other.is_owned()) {
-      become_owned(other.data(), other.size(), other.capacity());
+      become_owned(other.owned_buffer());
     } else {
       if constexpr (std::is_const_v<CharT>)
         become_borrowed(other.data(), other.size(),
