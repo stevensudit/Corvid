@@ -217,6 +217,10 @@ concept can_be_string_char = requires { typename basic_flexi_string<T>; };
 template<typename T>
 concept can_be_buffer_char = requires { typename string_buffer<T>; };
 
+// Whether a `Buffer` can be allocated through `make`.
+template<typename Buffer>
+concept can_make = requires { Buffer::make(size_t{}); };
+
 // Whether the text of a `Buffer` can be written through `overwrite`.
 template<typename Buffer>
 concept can_overwrite = requires(Buffer buffer) {
@@ -573,6 +577,11 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(std::same_as<decltype(string_buffer<const C>::adopt(
                                  string_buffer_unowned<const C>{})),
       string_buffer<const C>>);
+
+  // Only a mutable buffer that frees its allocation can be made.
+  static_assert(can_make<string_buffer<C>>);
+  static_assert(!can_make<string_buffer<const C>>);
+  static_assert(!can_make<string_buffer_unowned<C>>);
 
   // The text of a const buffer cannot be written.
   static_assert(can_overwrite<string_buffer<C>>);
@@ -2581,6 +2590,28 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(buffer.buffer_size == capacity + 1);
     CHECK(buffer.data[buffer.string_size] == C{});
     CHECK(view_t(buffer.data.get(), buffer.string_size) == fox);
+  }
+  // `make` allocates room for a capacity and a terminator, and can copy a
+  // text in.
+  if (true) {
+    string_buffer<C> made;
+    CHECK(counts_in([&] {
+      made = string_buffer<C>::make(10);
+    }) == allocation_counts{1, 0});
+    CHECK(made.data);
+    CHECK(made.string_size == 0);
+    CHECK(made.buffer_size == 11);
+
+    auto copied = string_buffer<C>::make(fox.size(), fox);
+    const auto* const data = copied.data.get();
+    CHECK(copied.string_size == fox.size());
+    CHECK(copied.buffer_size == fox.size() + 1);
+    CHECK(view_t(data, fox.size()) == fox);
+    CHECK(data[fox.size()] == C{});
+
+    const RS s{std::move(copied)};
+    CHECK(s.data() == data);
+    CHECK(holds(s, fox));
   }
   // `release` gives up the allocation. The buffer is left null, and what it
   // returns describes the allocation without freeing it. `adopt` is the way

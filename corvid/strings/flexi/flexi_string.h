@@ -336,7 +336,7 @@ public:
     (void)attach(std::move(buffer));
   }
 
-  constexpr ~basic_flexi_string() { help::release(st_); }
+  constexpr ~basic_flexi_string() { help::dealloc_owned(st_); }
 
 #pragma endregion
 #pragma region Assignment
@@ -362,7 +362,7 @@ public:
       basic_flexi_string&& other) noexcept {
     if (this == &other) return *this;
     assert(!help::does_borrow_from(other.st_, st_));
-    help::release(st_);
+    help::dealloc_owned(st_);
     st_.take(other.st_);
     return *this;
   }
@@ -492,7 +492,7 @@ public:
 
   // Free the buffer and become null.
   constexpr void reset() noexcept {
-    help::release(st_);
+    help::dealloc_owned(st_);
     st_.become_null();
   }
 
@@ -710,7 +710,7 @@ public:
   // nothing, and a value assigned afterwards does not go to the inline buffer.
   constexpr void clear() noexcept {
     if constexpr (is_readonly) {
-      help::release(st_);
+      help::dealloc_owned(st_);
       st_.become_borrowed(help::empty_cstr(), 0,
           implementation::borrow_type::static_borrow);
     } else {
@@ -1498,7 +1498,7 @@ private:
   constexpr basic_flexi_string& do_copy(const basic_flexi_string& other) {
     if constexpr (is_readonly) {
       if (other.st_.is_static()) {
-        help::release(st_);
+        help::dealloc_owned(st_);
         st_.become_borrowed(other.data(), other.size(),
             implementation::borrow_type::static_borrow);
         return *this;
@@ -1515,7 +1515,7 @@ private:
     }
     if constexpr (is_readonly) {
       return do_store(text.size(), [&](std::span<value_type> to) {
-        help::move_chars(to.data(), text.data(), to.size());
+        help::move_chars(to, view_t{text});
       });
     } else {
       return do_replace(0, size(), text);
@@ -1526,7 +1526,7 @@ private:
   constexpr basic_flexi_string& do_assign_fill(size_t count, value_type ch) {
     if constexpr (is_readonly) {
       return do_store(count, [&](std::span<value_type> to) {
-        help::fill_chars(to.data(), to.size(), ch);
+        help::fill_chars(to, ch);
       });
     } else {
       return do_replace_fill(0, size(), count, ch);
@@ -1560,9 +1560,9 @@ private:
 
     // A buffer too small for the storage to own has its characters copied.
     if (buffer.buffer_size <= storage_t::min_owned_capacity) {
-      help::release(st_);
+      help::dealloc_owned(st_);
       auto* const inline_buffer = st_.become_inline(count);
-      help::copy_chars(inline_buffer, view_t(buffer.data.get(), count));
+      help::copy_chars(std::span(inline_buffer, count), buffer.text());
       inline_buffer[count] = value_type{};
       buffer.data.reset();
       return false;
@@ -1610,8 +1610,6 @@ private:
   // `pos` and `removed` must be within the string. The buffer is reused when
   // the result fits it, and otherwise the result is built in a new one before
   // the old one is released.
-  //
-  // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage)
   constexpr basic_flexi_string&
   do_replace(size_t pos, size_t removed, view_t text)
   requires(!is_readonly)
@@ -1622,36 +1620,35 @@ private:
 
     const auto old = st_.span();
     const auto new_size = help::calc_new_size(old.size(), removed, added);
-    const auto tail = old.size() - pos - removed;
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
       help::replace_in_fresh(st_, help::calc_growth(old_capacity, new_size),
-          pos, removed, added, [&](std::span<value_type> to) {
-            help::copy_chars(to.data(), text);
-          });
+          pos, removed, added,
+          [&](std::span<value_type> to) { help::copy_chars(to, text); });
       return *this;
     }
 
+    // The result is built in place, over the old value.
     auto* const buffer = old.data();
-    auto* const hole = buffer + pos;
-    if (!added || !help::does_overlap(text.data(), added, buffer, old.size()))
-    {
-      help::move_chars(hole + added, hole + removed, tail);
+    const std::span<value_type> result(buffer, new_size);
+    const auto hole = result.subspan(pos, added);
+    const auto new_tail = result.subspan(pos + added);
+    const auto old_tail = old.subspan(pos + removed);
+    if (!added || !help::does_overlap(text, st_.view())) {
+      help::move_chars(new_tail, old_tail);
       help::copy_chars(hole, text);
     } else if consteval {
       // The pointers cannot be compared, so work from a copy of the source.
-      auto copy = help::allocate(added);
-      copy.overwrite(text);
-      help::move_chars(hole + added, hole + removed, tail);
-      help::copy_chars(hole, view_t(copy.data.get(), added));
+      auto copy = help::allocate(added, text);
+      help::move_chars(new_tail, old_tail);
+      help::copy_chars(hole, copy.text());
     } else {
-      help::replace_from_self(hole, removed, text.data(), added, tail);
+      help::replace_from_self(old.subspan(pos, removed), text, old_tail);
     }
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
     return *this;
   }
-  // NOLINTEND(bugprone-suspicious-stringview-data-usage)
 
   // `do_replace_fill` replaces the `removed` characters at `pos` with `added`
   // copies of `ch`, under the rules of `do_replace`.
@@ -1663,20 +1660,19 @@ private:
 
     const auto old = st_.span();
     const auto new_size = help::calc_new_size(old.size(), removed, added);
-    const auto tail = old.size() - pos - removed;
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
       help::replace_in_fresh(st_, help::calc_growth(old_capacity, new_size),
-          pos, removed, added, [&](std::span<value_type> to) {
-            help::fill_chars(to.data(), to.size(), ch);
-          });
+          pos, removed, added,
+          [&](std::span<value_type> to) { help::fill_chars(to, ch); });
       return *this;
     }
 
+    // The result is built in place, over the old value.
     auto* const buffer = old.data();
-    auto* const hole = buffer + pos;
-    help::move_chars(hole + added, hole + removed, tail);
-    help::fill_chars(hole, added, ch);
+    const std::span<value_type> result(buffer, new_size);
+    help::move_chars(result.subspan(pos + added), old.subspan(pos + removed));
+    help::fill_chars(result.subspan(pos, added), ch);
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
     return *this;

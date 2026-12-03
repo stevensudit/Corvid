@@ -85,6 +85,28 @@ struct string_buffer {
         .buffer_size = buffer_size};
   }
 
+  // Make a buffer with room for `capacity` characters and a terminator.
+  //
+  // Nothing in it is initialized, and its `string_size` is 0. With `text`, it
+  // holds a terminated copy of `text`, whose size must not exceed `capacity`.
+  [[nodiscard]] static constexpr string_buffer make(size_t capacity)
+  requires(!std::is_const_v<CharT>) &&
+          std::same_as<Deleter, std::default_delete<CharT[]>>
+  {
+    return {.data{std::make_unique_for_overwrite<CharT[]>(capacity + 1)},
+        .string_size = 0,
+        .buffer_size = capacity + 1};
+  }
+  [[nodiscard]] static constexpr string_buffer make(size_t capacity,
+      std::basic_string_view<std::remove_const_t<CharT>> text)
+  requires(!std::is_const_v<CharT>) &&
+          std::same_as<Deleter, std::default_delete<CharT[]>>
+  {
+    auto made = make(capacity);
+    made.overwrite(text);
+    return made;
+  }
+
   // Take responsibility for the allocation that `unowned` describes,
   // returning the same buffer as one that frees it.
   //
@@ -124,8 +146,8 @@ struct string_buffer {
     });
   }
 
-  auto text() { return std::span{data.get(), string_size}; }
-  auto buffer() { return std::span{data.get(), buffer_size}; }
+  constexpr auto text() { return std::span{data.get(), string_size}; }
+  constexpr auto buffer() { return std::span{data.get(), buffer_size}; }
 };
 
 #pragma endregion

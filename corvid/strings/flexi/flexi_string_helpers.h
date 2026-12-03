@@ -17,6 +17,7 @@
 
 #pragma once
 #include <algorithm>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -68,6 +69,8 @@ struct flexi_string_helpers {
   using view_t = std::basic_string_view<value_type>;
   using cview_t = basic_cstring_view<view_t>;
   using oview_t = basic_opt_string_view<void, value_type>;
+  using span_t = std::span<value_type>;
+  using const_span_t = std::span<const value_type>;
   using const_iterator = const value_type*;
 
   // Whether this is the read-only family.
@@ -164,80 +167,89 @@ struct flexi_string_helpers {
 
   // Copy, shift or fill characters.
   //
-  // Nothing is read or written when there are no characters, so the pointers
-  // may then be anything, null included.
-  static constexpr void copy_chars(value_type* to, view_t from) {
+  // `from` must be the same size as `to`, and only `move_chars` allows them to
+  // overlap. Nothing is read or written when there are no characters, so the
+  // spans may then point anywhere, null included.
+  static constexpr void copy_chars(span_t to, const_span_t from) {
+    assert(to.size() == from.size());
     // gcc -Wrestrict: false positive on a path it invents through the
     // self-overlap branch of the string's `do_replace`.
     PRAGMA_GCC_DIAG(push)
     PRAGMA_GCC_IGNORED("-Wrestrict")
-    if (!from.empty()) traits_type::copy(to, from.data(), from.size());
+    if (!from.empty()) traits_type::copy(to.data(), from.data(), from.size());
     PRAGMA_GCC_DIAG(pop)
   }
-  static constexpr void
-  move_chars(value_type* to, const value_type* from, size_t count) {
-    if (count) traits_type::move(to, from, count);
+  static constexpr void move_chars(span_t to, const_span_t from) {
+    assert(to.size() == from.size());
+    if (!from.empty()) traits_type::move(to.data(), from.data(), from.size());
   }
-  static constexpr void
-  fill_chars(value_type* to, size_t count, value_type ch) {
-    if (count) traits_type::assign(to, count, ch);
+  static constexpr void fill_chars(span_t to, value_type ch) {
+    if (!to.empty()) traits_type::assign(to.data(), to.size(), ch);
   }
 
-  // Whether `[text, text + count]` overlaps the buffer `[buffer, buffer +
-  // buffer_count]`.
+  // Whether `text` overlaps `buffer` or touches either end of it.
   //
   // Constant evaluation cannot order unrelated pointers, so there it reports
   // an overlap, which is always safe to assume.
-  [[nodiscard]] static constexpr bool does_overlap(const value_type* text,
-      size_t count, const value_type* buffer, size_t buffer_count) noexcept {
+  [[nodiscard]] static constexpr bool
+  does_overlap(view_t text, view_t buffer) noexcept {
     if consteval {
       return true;
     } else {
       const std::less_equal<const value_type*> precedes;
-      return precedes(buffer, text + count) &&
-             precedes(text, buffer + buffer_count);
+      return precedes(buffer.data(), text.data() + text.size()) &&
+             precedes(text.data(), buffer.data() + buffer.size());
     }
   }
 
-  // Replace the `removed` characters at `hole` with the `added` characters at
-  // `text`, which lie in the same buffer, moving the `tail` characters that
-  // follow the hole.
-  static constexpr void replace_from_self(value_type* hole, size_t removed,
-      const value_type* text, size_t added, size_t tail) noexcept {
+  // Replace the characters of `hole` with `text`, which lies in the same
+  // buffer, moving the characters of `tail`.
+  //
+  // `tail` must begin where `hole` ends, and the buffer must have room for the
+  // result.
+  static constexpr void
+  replace_from_self(span_t hole, view_t text, span_t tail) noexcept {
+    assert(tail.data() == hole.data() + hole.size());
+    const auto removed = hole.size();
+    const auto added = text.size();
+    const span_t new_hole(hole.data(), added);
+    const span_t new_tail(hole.data() + added, tail.size());
+
     // A source that is no longer than the hole is copied before the tail
     // moves down over it.
-    if (added <= removed) move_chars(hole, text, added);
-    if (added != removed) move_chars(hole + added, hole + removed, tail);
+    if (added <= removed) move_chars(new_hole, text);
+    if (added != removed) move_chars(new_tail, tail);
     if (added <= removed) return;
 
     // The tail has moved up by `shift`, and any of the source that was in
     // it has moved too.
     const auto shift = added - removed;
-    const auto* const old_tail = hole + removed;
-    if (text + added <= old_tail) {
-      move_chars(hole, text, added);
-    } else if (text >= old_tail) {
-      copy_chars(hole, view_t(text + shift, added));
+    const auto* const old_tail = tail.data();
+    if (text.data() + added <= old_tail) {
+      move_chars(new_hole, text);
+    } else if (text.data() >= old_tail) {
+      copy_chars(new_hole, const_span_t(text.data() + shift, added));
     } else {
-      const auto before = static_cast<size_t>(old_tail - text);
-      move_chars(hole, text, before);
-      copy_chars(hole + before, view_t(hole + added, added - before));
+      const auto before = static_cast<size_t>(old_tail - text.data());
+      move_chars(new_hole.first(before), const_span_t(text).first(before));
+      copy_chars(new_hole.subspan(before), new_tail.first(added - before));
     }
   }
 
 #pragma endregion
 #pragma region Allocation
 
-  // Allocate a buffer with room for `capacity` characters and a terminator,
-  // none of them initialized.
-  //
-  // Its `string_size` is 0.
+  // Make a buffer with room for `capacity` characters, as
+  // `string_buffer::make` does, after checking that a string can be that long.
   [[nodiscard]] static constexpr string_buffer<value_type> allocate(
       size_t capacity) {
     check_length(capacity);
-    return {.data = std::make_unique_for_overwrite<value_type[]>(capacity + 1),
-        .string_size = 0,
-        .buffer_size = capacity + 1};
+    return string_buffer<value_type>::make(capacity);
+  }
+  [[nodiscard]] static constexpr string_buffer<value_type>
+  allocate(size_t capacity, view_t text) {
+    check_length(capacity);
+    return string_buffer<value_type>::make(capacity, text);
   }
 
 #pragma endregion
@@ -246,7 +258,7 @@ struct flexi_string_helpers {
   // Free the dynamic buffer, if `st` owns one, without changing the state.
   //
   // The caller moves `st` to a new state next.
-  static constexpr void release(const storage_t& st) noexcept {
+  static constexpr void dealloc_owned(const storage_t& st) noexcept {
     // gcc -Wfree-nonheap-object: false positive, since a borrowed string is
     // never owned.
     PRAGMA_GCC_DIAG(push)
@@ -263,7 +275,7 @@ struct flexi_string_helpers {
   // `fresh` must be terminated and large enough for `st` to own.
   static constexpr void
   replace_buffer(storage_t& st, string_buffer<CharT> fresh) noexcept {
-    release(st);
+    dealloc_owned(st);
     st.become_owned(fresh.release());
   }
 
@@ -276,8 +288,8 @@ struct flexi_string_helpers {
     if consteval {
       return false;
     } else {
-      return does_overlap(borrower.data(), borrower.size(), owner.data(),
-          owner.capacity());
+      return does_overlap(borrower.view(),
+          view_t(owner.data(), owner.capacity()));
     }
   }
   [[nodiscard]] static constexpr bool does_borrow_from_inline(
@@ -299,9 +311,7 @@ struct flexi_string_helpers {
   // `capacity` must be at least the size of the value. A buffer that `st`
   // owned is freed.
   static constexpr void reallocate(storage_t& st, size_t capacity) {
-    auto fresh = allocate(capacity);
-    fresh.overwrite(st.view());
-    replace_buffer(st, std::move(fresh));
+    replace_buffer(st, allocate(capacity, st.view()));
   }
 
   // Replace the `removed` characters at `pos` with `added` characters that
@@ -313,15 +323,14 @@ struct flexi_string_helpers {
   // within the value, and `capacity` must be at least the size of the result.
   static constexpr void replace_in_fresh(storage_t& st, size_t capacity,
       size_t pos, size_t removed, size_t added,
-      std::invocable<std::span<value_type>> auto&& write) {
+      std::invocable<span_t> auto&& write) {
     const auto kept = st.view();
     auto fresh = allocate(capacity);
-    fresh.overwrite(kept.size() - removed + added,
-        [&](std::span<value_type> to) {
-          copy_chars(to.data(), kept.substr(0, pos));
-          write(to.subspan(pos, added));
-          copy_chars(to.data() + pos + added, kept.substr(pos + removed));
-        });
+    fresh.overwrite(kept.size() - removed + added, [&](span_t to) {
+      copy_chars(to.first(pos), kept.substr(0, pos));
+      write(to.subspan(pos, added));
+      copy_chars(to.subspan(pos + added), kept.substr(pos + removed));
+    });
     replace_buffer(st, std::move(fresh));
   }
 
@@ -338,18 +347,18 @@ struct flexi_string_helpers {
   // value goes to the inline buffer when it fits and the string is null or
   // already inline, and to a fresh dynamic buffer otherwise. `write` may read
   // from the string's current value, which is released only afterwards.
-  static constexpr void store(storage_t& st, size_t count,
-      std::invocable<std::span<value_type>> auto&& write)
+  static constexpr void
+  store(storage_t& st, size_t count, std::invocable<span_t> auto&& write)
   requires is_readonly
   {
     if (!count) {
-      release(st);
+      dealloc_owned(st);
       st.become_borrowed(empty_cstr(), 0, borrow_type::static_borrow);
     } else if ((st.is_null() || st.is_inline()) &&
                (count <= inline_buffer_capacity))
     {
       auto* const buffer = st.become_inline(count);
-      write(std::span(buffer, count));
+      write(span_t(buffer, count));
       buffer[count] = value_type{};
     } else {
       auto fresh = allocate(std::max(count, calc_min_allocated_capacity()));
@@ -367,8 +376,9 @@ struct flexi_string_helpers {
     mutable_t joined;
     if (l.null() && r.null()) return joined;
     joined.resize_uninitialized(l.size() + r.size());
-    copy_chars(joined.data(), l);
-    copy_chars(joined.data() + l.size(), r);
+    const span_t to(joined);
+    copy_chars(to.first(l.size()), view_t{l});
+    copy_chars(to.last(r.size()), view_t{r});
     return joined;
   }
 
