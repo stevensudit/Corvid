@@ -244,13 +244,11 @@ struct flexi_string_helpers {
 
   // Make a buffer with room for `capacity` characters, as
   // `string_buffer::make` does, after checking that a string can be that long.
-  [[nodiscard]] static constexpr string_buffer<value_type> allocate(
-      size_t capacity) {
+  [[nodiscard]] static constexpr auto allocate(size_t capacity) {
     check_length(capacity);
     return string_buffer<value_type>::make(capacity);
   }
-  [[nodiscard]] static constexpr string_buffer<value_type>
-  allocate(size_t capacity, view_t text) {
+  [[nodiscard]] static constexpr auto allocate(size_t capacity, view_t text) {
     check_length(capacity);
     return string_buffer<value_type>::make(capacity, text);
   }
@@ -351,30 +349,51 @@ struct flexi_string_helpers {
     reallocate(st, std::max(st.size(), calc_min_allocated_capacity()));
   }
 
-  // Store a new value of `count` characters in `st`, which belongs to a
-  // `readonly_string`, calling `write` to produce them.
-  //
-  // An empty value becomes a borrow of the shared empty string. Any other
-  // value goes to the inline buffer when it fits and the string is null or
-  // already inline, and to a fresh dynamic buffer otherwise. `write` may read
-  // from the string's current value, which is released only afterwards.
-  static constexpr void
-  store(storage_t& st, size_t count, std::invocable<span_t> auto&& write)
+  // Free the dynamic buffer, if `st` owns one, and borrow the shared empty
+  // string.
+  static constexpr void borrow_empty(storage_t& st) noexcept
   requires is_readonly
   {
-    if (!count) {
-      dealloc_owned(st);
-      st.become_borrowed(empty_cstr(), 0, borrow_type::static_borrow);
+    dealloc_owned(st);
+    st.become_borrowed(empty_cstr(), 0, borrow_type::static_borrow);
+  }
+
+  // Store a new value in `st`, which belongs to a `readonly_string`, calling
+  // `write` to produce it in a buffer with room for at least `min_capacity`
+  // characters.
+  //
+  // The buffer is the inline one when `min_capacity` fits there and the
+  // string is null or already inline, and a fresh dynamic one otherwise.
+  // `write` is handed all the room of that buffer and returns how many
+  // characters it produced. It may read from the string's current value,
+  // which is freed only afterwards.
+  //
+  // A value of no characters becomes a borrow of the shared empty string.
+  // With a `min_capacity` of 0, that is the result and `write` is not called.
+  static constexpr void store(storage_t& st, size_t min_capacity,
+      InvocableR<size_t, span_t> auto&& write)
+  requires is_readonly
+  {
+    if (!min_capacity) {
+      borrow_empty(st);
     } else if ((st.is_null() || st.is_inline()) &&
-               (count <= inline_buffer_capacity))
+               (min_capacity <= inline_buffer_capacity))
     {
-      auto* const buffer = st.become_inline(count);
-      write(span_t(buffer, count));
-      buffer[count] = value_type{};
+      const span_t room(st.become_inline(0), inline_buffer_capacity);
+      const auto count = static_cast<size_t>(write(room));
+      assert(count <= room.size());
+      if (count)
+        st.become_inline(count)[count] = value_type{};
+      else
+        borrow_empty(st);
     } else {
-      auto fresh = allocate(std::max(count, calc_min_allocated_capacity()));
-      fresh.overwrite(count, write);
-      replace_buffer(st, std::move(fresh));
+      auto fresh =
+          allocate(std::max(min_capacity, calc_min_allocated_capacity()));
+      fresh.overwrite(write);
+      if (fresh.string_size)
+        replace_buffer(st, std::move(fresh));
+      else
+        borrow_empty(st);
     }
   }
 

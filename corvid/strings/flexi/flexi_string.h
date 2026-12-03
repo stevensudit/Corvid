@@ -183,6 +183,7 @@ public:
 
 private:
   using storage_t = help::storage_t;
+  using const_span_t = help::const_span_t;
   static_assert(storage_t::min_owned_capacity <= inline_buffer_capacity + 1,
       "a buffer too small to be owned must fit the inline buffer");
 
@@ -335,6 +336,12 @@ public:
   {
     (void)attach(std::move(buffer));
   }
+
+  // A const buffer that is given up cannot be adopted by a `flexi_string`,
+  // and is not copied in its place.
+  basic_flexi_string(string_buffer<const value_type>&&)
+  requires(!is_readonly)
+  = delete;
 
   constexpr ~basic_flexi_string() { help::dealloc_owned(st_); }
 
@@ -710,9 +717,7 @@ public:
   // nothing, and a value assigned afterwards does not go to the inline buffer.
   constexpr void clear() noexcept {
     if constexpr (is_readonly) {
-      help::dealloc_owned(st_);
-      st_.become_borrowed(help::empty_cstr(), 0,
-          implementation::borrow_type::static_borrow);
+      help::borrow_empty(st_);
     } else {
       auto* const buffer = null() ? st_.become_inline(0) : st_.data();
       st_.set_size(0);
@@ -979,7 +984,7 @@ public:
   constexpr void push_back(value_type ch)
   requires(!is_readonly)
   {
-    do_replace_fill(size(), 0, 1, ch);
+    do_replace_fill(do_get_span(size(), 0), 1, ch);
   }
 
   constexpr basic_flexi_string& append(const value_type* text)
@@ -997,7 +1002,7 @@ public:
   constexpr basic_flexi_string& append(size_t count, value_type ch)
   requires(!is_readonly)
   {
-    return do_replace_fill(size(), 0, count, ch);
+    return do_replace_fill(do_get_span(size(), 0), count, ch);
   }
   template<std::input_iterator It>
   constexpr basic_flexi_string& append(It first, It last)
@@ -1076,7 +1081,7 @@ public:
   requires(!is_readonly)
   {
     help::check_pos(pos, size(), "insert");
-    return do_replace_fill(pos, 0, count, ch);
+    return do_replace_fill(do_get_span(pos, 0), count, ch);
   }
   constexpr basic_flexi_string&
   insert(size_t pos, const BasicStringViewLike<value_type> auto& text)
@@ -1101,7 +1106,7 @@ public:
   requires(!is_readonly)
   {
     const auto pos = do_get_pos_from_iter(at);
-    do_replace_fill(pos, 0, count, ch);
+    do_replace_fill(do_get_span(pos, 0), count, ch);
     return begin() + pos;
   }
   template<std::input_iterator It>
@@ -1118,7 +1123,7 @@ public:
   requires(!is_readonly)
   {
     const auto pos = do_get_pos_from_iter(at);
-    do_replace(pos, 0, help::null_as_empty(view_t{chars}));
+    do_replace(do_get_span(pos, 0), help::null_as_empty(view_t{chars}));
     return begin() + pos;
   }
   template<std::ranges::input_range R>
@@ -1128,7 +1133,7 @@ public:
   constexpr iterator insert_range(const_iterator at, R&& chars) {
     const auto pos = do_get_pos_from_iter(at);
     const auto gathered = help::gather(std::forward<R>(chars));
-    do_replace(pos, 0, view_t{gathered});
+    do_replace(do_get_span(pos, 0), view_t{gathered});
     return begin() + pos;
   }
 
@@ -1139,7 +1144,7 @@ public:
   requires(!is_readonly)
   {
     help::check_pos(pos, size(), "erase");
-    return do_replace_fill(pos, std::min(count, size() - pos), 0,
+    return do_replace_fill(do_get_span(pos, std::min(count, size() - pos)), 0,
         value_type{});
   }
   constexpr iterator erase(StringIterator<value_type> auto at)
@@ -1152,7 +1157,7 @@ public:
   requires(!is_readonly)
   {
     const auto pos = do_get_pos_from_iter(first);
-    do_replace_fill(pos, static_cast<size_t>(last - first), 0, value_type{});
+    do_replace_fill(const_span_t(first, last), 0, value_type{});
     return begin() + pos;
   }
   constexpr void pop_back() noexcept
@@ -1189,7 +1194,8 @@ public:
   requires(!is_readonly)
   {
     help::check_pos(pos, size(), "replace");
-    return do_replace_fill(pos, std::min(count, size() - pos), fill_count, ch);
+    return do_replace_fill(do_get_span(pos, std::min(count, size() - pos)),
+        fill_count, ch);
   }
   constexpr basic_flexi_string& replace(size_t pos, size_t count,
       const BasicStringViewLike<value_type> auto& text)
@@ -1224,8 +1230,7 @@ public:
       StringIterator<value_type> auto last, size_t fill_count, value_type ch)
   requires(!is_readonly)
   {
-    return do_replace_fill(do_get_pos_from_iter(first),
-        help::count_from_iters(first, last), fill_count, ch);
+    return do_replace_fill(const_span_t(first, last), fill_count, ch);
   }
   constexpr basic_flexi_string& replace(StringIterator<value_type> auto first,
       StringIterator<value_type> auto last,
@@ -1240,13 +1245,12 @@ public:
       StringIterator<value_type> auto last, It from, It to)
   requires(!is_readonly)
   {
-    const auto pos = do_get_pos_from_iter(first);
-    const auto count = help::count_from_iters(first, last);
+    const const_span_t replace(first, last);
     if constexpr (is_contiguous_source<It>) {
-      return do_replace(pos, count, help::null_as_empty(view_t(from, to)));
+      return do_replace(replace, help::null_as_empty(view_t(from, to)));
     } else {
       const std::basic_string<value_type> gathered(from, to);
-      return do_replace(pos, count, view_t{gathered});
+      return do_replace(replace, view_t{gathered});
     }
   }
   constexpr basic_flexi_string& replace(StringIterator<value_type> auto first,
@@ -1254,8 +1258,7 @@ public:
       std::initializer_list<value_type> chars)
   requires(!is_readonly)
   {
-    return do_replace(do_get_pos_from_iter(first),
-        help::count_from_iters(first, last),
+    return do_replace(const_span_t(first, last),
         help::null_as_empty(view_t{chars}));
   }
   template<std::ranges::input_range R>
@@ -1264,10 +1267,8 @@ public:
            (!is_readonly)
   constexpr basic_flexi_string&
   replace_with_range(const_iterator first, const_iterator last, R&& chars) {
-    const auto pos = do_get_pos_from_iter(first);
-    const auto count = help::count_from_iters(first, last);
     const auto gathered = help::gather(std::forward<R>(chars));
-    return do_replace(pos, count, view_t{gathered});
+    return do_replace(const_span_t(first, last), view_t{gathered});
   }
 
 #pragma endregion
@@ -1278,9 +1279,9 @@ public:
   {
     const auto old_count = size();
     if (count > old_count)
-      do_replace_fill(old_count, 0, count - old_count, ch);
+      do_replace_fill(do_get_span(old_count, 0), count - old_count, ch);
     else
-      do_replace_fill(count, old_count - count, 0, ch);
+      do_replace_fill(do_get_span(count, old_count - count), 0, ch);
   }
 
   // `resize_uninitialized` sets the size to `count` without writing the
@@ -1377,7 +1378,7 @@ public:
   operator+(value_type l, basic_flexi_string&& r)
   requires(!is_readonly)
   {
-    r.do_replace_fill(0, 0, 1, l);
+    r.do_replace_fill(r.do_get_span(0, 0), 1, l);
     return std::move(r);
   }
 
@@ -1491,6 +1492,14 @@ private:
     return static_cast<size_t>(at - cbegin());
   }
 
+  // The `count` characters at `pos`, as the part of the value that an edit
+  // replaces.
+  [[nodiscard]] constexpr const_span_t
+  do_get_span(size_t pos, size_t count) const noexcept {
+    assert((pos <= capacity()) && (count <= capacity() - pos));
+    return const_span_t(data() + pos, count);
+  }
+
   // Why an extraction stopped.
   using extraction_end = help::extraction_end;
 
@@ -1514,31 +1523,34 @@ private:
       return *this;
     }
     if constexpr (is_readonly) {
-      return do_store(text.size(), [&](std::span<value_type> to) {
-        help::move_chars(to, view_t{text});
+      return do_store(text.size(), [&](std::span<value_type> room) {
+        help::move_chars(room.first(text.size()), view_t{text});
+        return text.size();
       });
     } else {
-      return do_replace(0, size(), text);
+      return do_replace(do_get_span(0, size()), text);
     }
   }
 
   // Replace the value with `count` copies of `ch`.
   constexpr basic_flexi_string& do_assign_fill(size_t count, value_type ch) {
     if constexpr (is_readonly) {
-      return do_store(count, [&](std::span<value_type> to) {
-        help::fill_chars(to, ch);
+      return do_store(count, [&](std::span<value_type> room) {
+        help::fill_chars(room.first(count), ch);
+        return count;
       });
     } else {
-      return do_replace_fill(0, size(), count, ch);
+      return do_replace_fill(do_get_span(0, size()), count, ch);
     }
   }
 
-  // Store a new value of `count` characters, which `write` produces.
-  constexpr basic_flexi_string&
-  do_store(size_t count, std::invocable<std::span<value_type>> auto&& write)
+  // Store a new value, which `write` produces in a buffer with room for at
+  // least `min_capacity` characters.
+  constexpr basic_flexi_string& do_store(size_t min_capacity,
+      InvocableR<size_t, std::span<value_type>> auto&& write)
   requires is_readonly
   {
-    help::store(st_, count, write);
+    help::store(st_, min_capacity, write);
     return *this;
   }
 
@@ -1579,7 +1591,7 @@ private:
   constexpr basic_flexi_string& do_append(oview_t text)
   requires(!is_readonly)
   {
-    if (!text.null() || !null()) do_replace(size(), 0, text);
+    if (!text.null() || !null()) do_replace(do_get_span(size(), 0), text);
     return *this;
   }
 
@@ -1590,7 +1602,7 @@ private:
   requires(!is_readonly)
   {
     help::check_pos(pos, size(), "insert");
-    if (!text.null() || !null()) do_replace(pos, 0, text);
+    if (!text.null() || !null()) do_replace(do_get_span(pos, 0), text);
     return *this;
   }
 
@@ -1601,33 +1613,37 @@ private:
   requires(!is_readonly)
   {
     help::check_pos(pos, size(), "replace");
-    return do_replace(pos, std::min(count, size() - pos), text);
+    return do_replace(do_get_span(pos, std::min(count, size() - pos)), text);
   }
 
-  // `do_replace` replaces the `removed` characters at `pos` with `text`,
-  // which may be part of this string.
+  // `do_replace` replaces the part of the value that `replace` covers with
+  // `text`, which may be part of this string.
   //
-  // `pos` and `removed` must be within the string. The buffer is reused when
-  // the result fits it, and otherwise the result is built in a new one before
-  // the old one is released.
-  constexpr basic_flexi_string&
-  do_replace(size_t pos, size_t removed, view_t text)
+  // `replace` must lie within the string. The buffer is reused when the
+  // result fits it, and otherwise the result is built in a new one before the
+  // old one is released.
+  constexpr basic_flexi_string& do_replace(const_span_t replace, view_t text)
   requires(!is_readonly)
   {
+    // The position is measured against the buffer that `replace` points into,
+    // which a null string is about to trade for its inline buffer.
+    const auto replace_pos = do_get_pos_from_iter(replace.data());
+
     // A null string holds nothing, so what is added is all that it will hold.
-    const auto added = text.size();
-    help::null_to_inline_if_fits(st_, added);
+    help::null_to_inline_if_fits(st_, text.size());
 
     const auto old = st_.span();
-    const auto replaced = old.subspan(pos, removed);
-    const auto new_size = help::calc_new_size(old.size(), removed, added);
+    // Relocate so that it points into the current buffer.
+    const auto replace_old = old.subspan(replace_pos, replace.size());
+    const auto new_size =
+        help::calc_new_size(old.size(), replace_old.size(), text.size());
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
       help::reallocate_replacing(st_,
-          help::calc_growth(old_capacity, new_size), replaced,
+          help::calc_growth(old_capacity, new_size), replace_old,
           [&](std::span<value_type> room) {
-            help::copy_chars(room.first(added), text);
-            return added;
+            help::copy_chars(room.first(text.size()), text);
+            return text.size();
           });
       return *this;
     }
@@ -1635,39 +1651,47 @@ private:
     // The result is built in place, over the old value.
     auto* const buffer = old.data();
     const std::span<value_type> result(buffer, new_size);
-    const auto hole = result.subspan(pos, added);
-    const auto new_tail = result.subspan(pos + added);
-    const auto old_tail = old.subspan(pos + removed);
-    if (!added || !help::does_overlap(text, st_.view())) {
+    const auto hole = result.subspan(replace_pos, text.size());
+    const auto new_tail = result.subspan(replace_pos + text.size());
+    const auto old_tail = old.subspan(replace_pos + replace_old.size());
+    if (!text.size() || !help::does_overlap(text, st_.view())) {
       help::move_chars(new_tail, old_tail);
       help::copy_chars(hole, text);
     } else if consteval {
       // The pointers cannot be compared, so work from a copy of the source.
-      auto copy = help::allocate(added, text);
+      auto copy = help::allocate(text.size(), text);
       help::move_chars(new_tail, old_tail);
       help::copy_chars(hole, copy.text());
     } else {
-      help::replace_from_self(replaced, text, old_tail);
+      help::replace_from_self(replace_old, text, old_tail);
     }
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
     return *this;
   }
 
-  // `do_replace_fill` replaces the `removed` characters at `pos` with `added`
-  // copies of `ch`, under the rules of `do_replace`.
+  // `do_replace_fill` replaces the part of the value that `replace` covers
+  // with `added` copies of `ch`, under the rules of `do_replace`.
   constexpr basic_flexi_string&
-  do_replace_fill(size_t pos, size_t removed, size_t added, value_type ch)
+  do_replace_fill(const_span_t replace, size_t added, value_type ch)
   requires(!is_readonly)
   {
+    // The position is measured against the buffer that `replace` points into,
+    // which a null string is about to trade for its inline buffer.
+    const auto replace_pos = do_get_pos_from_iter(replace.data());
+
+    // A null string holds nothing, so what is added is all that it will hold.
     help::null_to_inline_if_fits(st_, added);
 
     const auto old = st_.span();
-    const auto new_size = help::calc_new_size(old.size(), removed, added);
+    // Relocate so that it points into the current buffer.
+    const auto replace_old = old.subspan(replace_pos, replace.size());
+    const auto new_size =
+        help::calc_new_size(old.size(), replace_old.size(), added);
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
       help::reallocate_replacing(st_,
-          help::calc_growth(old_capacity, new_size), old.subspan(pos, removed),
+          help::calc_growth(old_capacity, new_size), replace_old,
           [&](std::span<value_type> room) {
             help::fill_chars(room.first(added), ch);
             return added;
@@ -1678,8 +1702,11 @@ private:
     // The result is built in place, over the old value.
     auto* const buffer = old.data();
     const std::span<value_type> result(buffer, new_size);
-    help::move_chars(result.subspan(pos + added), old.subspan(pos + removed));
-    help::fill_chars(result.subspan(pos, added), ch);
+    const auto hole = result.subspan(replace_pos, added);
+    const auto new_tail = result.subspan(replace_pos + added);
+    const auto old_tail = old.subspan(replace_pos + replace_old.size());
+    help::move_chars(new_tail, old_tail);
+    help::fill_chars(hole, ch);
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
     return *this;

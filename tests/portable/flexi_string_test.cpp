@@ -224,7 +224,7 @@ concept can_make = requires { Buffer::make(size_t{}); };
 // Whether the text of a `Buffer` can be written through `overwrite`.
 template<typename Buffer>
 concept can_overwrite = requires(Buffer buffer) {
-  buffer.overwrite(size_t{}, [](auto) {});
+  buffer.overwrite([](auto) { return size_t{}; });
 };
 
 // Whether an `L` can be compared with an `R`.
@@ -553,6 +553,19 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(!std::constructible_from<FS, string_buffer<const C>>);
   static_assert(std::constructible_from<FS, string_buffer<C>>);
   static_assert(!std::convertible_to<string_buffer<C>, FS>);
+
+  // A buffer is a source like any view, so one that is kept is copied from,
+  // by either family and whatever it owns.
+  static_assert(BasicStringViewLike<string_buffer<C>, C>);
+  static_assert(BasicStringViewLike<string_buffer<const C>, C>);
+  static_assert(BasicStringViewLike<string_buffer_unowned<C>, C>);
+  static_assert(std::constructible_from<FS, const string_buffer<C>&>);
+  static_assert(std::constructible_from<FS, const string_buffer<const C>&>);
+  static_assert(std::constructible_from<RS, const string_buffer<C>&>);
+  static_assert(std::constructible_from<FS, const string_buffer_unowned<C>&>);
+  static_assert(!std::convertible_to<const string_buffer<C>&, FS>);
+  static_assert(!can_borrow_static<string_buffer<C>>);
+  static_assert(!can_borrow_unchecked<string_buffer<C>>);
 
   // An unowned buffer never becomes an owning one, nor the reverse, so
   // neither family adopts one.
@@ -2637,7 +2650,7 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(buffer.string_size == fox.size());
   }
   // `overwrite` writes the text and its terminator, from a view or through a
-  // callable that is handed exactly the characters to produce.
+  // callable that is handed all the room and returns how much of it was used.
   if (true) {
     auto buffer = make_buffer<C>(TXT("abc"), 8);
     buffer.overwrite(fox.substr(0, 3));
@@ -2647,30 +2660,27 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(buffer.data[3] == C{});
 
     size_t offered{};
-    buffer.overwrite(7, [&](std::span<C> to) {
-      offered = to.size();
-      std::ranges::fill(to, CHR('x'));
+    buffer.overwrite([&](std::span<C> room) {
+      offered = room.size();
+      std::ranges::fill(room, CHR('x'));
+      return room.size();
     });
     CHECK(offered == 7);
     CHECK(buffer.string_size == 7);
     CHECK(view_t(buffer.data.get(), 7) == TXT("xxxxxxx"));
     CHECK(buffer.data[7] == C{});
 
-    buffer.overwrite(view_t{});
-    CHECK(buffer.string_size == 0);
-    CHECK(buffer.data[0] == C{});
-
-    // A callable given no count is handed all the room, and returns how much
-    // of it was used.
     buffer.overwrite([&](std::span<C> room) {
-      offered = room.size();
       room[0] = CHR('y');
       return 1UZ;
     });
-    CHECK(offered == 7);
     CHECK(buffer.string_size == 1);
     CHECK(buffer.data[0] == CHR('y'));
     CHECK(buffer.data[1] == C{});
+
+    buffer.overwrite(view_t{});
+    CHECK(buffer.string_size == 0);
+    CHECK(buffer.data[0] == C{});
   }
   // A buffer goes around: out of one string, into another, and into the
   // other family.
@@ -2730,6 +2740,48 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(small.null());
     CHECK(buffer.buffer_size >= 4);
     CHECK(view_t(buffer.data.get(), buffer.string_size) == TXT("abc"));
+  }
+  // A buffer converts to a view of its text, and one that is kept is a
+  // source to copy from, not to adopt.
+  if (true) {
+    auto buffer = make_buffer<C>(fox, 64);
+    const auto* const data = buffer.data.get();
+    CHECK_FALSE(buffer.null());
+    const view_t text = buffer;
+    CHECK(text.data() == data);
+    CHECK(text == fox);
+
+    const FS copied{buffer};
+    CHECK(copied.data() != data);
+    CHECK(holds(copied, fox));
+    CHECK(buffer.data.get() == data);
+
+    const string_buffer<const C> frozen = std::move(buffer);
+    const RS copied_frozen{frozen};
+    CHECK(copied_frozen.data() != data);
+    CHECK(holds(copied_frozen, fox));
+    CHECK(copied == frozen);
+  }
+  // A null buffer is a null source, whatever its sizes say.
+  if (true) {
+    const string_buffer<C> null_buffer{nullptr, 5, 3};
+    CHECK(null_buffer.null());
+    const view_t text = null_buffer;
+    CHECK_FALSE(text.data());
+    CHECK(text.empty());
+    CHECK(is_null_string(null_buffer));
+    const FS s{null_buffer};
+    CHECK(s.null());
+    CHECK(null_buffer.c_view().null());
+  }
+  // `c_view` promises a terminator, so it throws when there is none.
+  if (true) {
+    auto buffer = make_buffer<C>(TXT("abc"), 8);
+    CHECK_THROWS_AS((void)buffer.c_view(), std::invalid_argument);
+    buffer.overwrite(view_t{TXT("abc")});
+    const auto terminated = buffer.c_view();
+    CHECK(terminated.c_str() == buffer.data.get());
+    CHECK(terminated.size() == 3);
   }
   // A null string detaches as a null buffer, and a null buffer attaches as
   // a null string, a moved-from one included.
@@ -2832,6 +2884,80 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(holds(s, whole(TXT("a\0b"))));
     const auto buffer = s.detach();
     CHECK(buffer.string_size == 3);
+  }
+}
+
+#pragma endregion
+#pragma region Storing through a writer
+
+TEMPLATE_TEST_CASE("Storing through a writer", "[FlexiStringTest]",
+    STRING_CHARS) {
+  using C = TestType;
+  using help = implementation::flexi_string_helpers<const C,
+      flexi_string_policy::basic>;
+  using storage_t = help::storage_t;
+
+  // The writer records the room it was offered and fills three characters
+  // of it, or fewer when there is less room.
+  size_t offered{};
+  const auto write_three = [&](std::span<C> room) {
+    offered = room.size();
+    const auto to = room.first(std::min(room.size(), 3UZ));
+    std::ranges::fill(to, CHR('x'));
+    return to.size();
+  };
+
+  // More room than the inline buffer has gives a dynamic buffer of that
+  // capacity, of which the writer uses what it wishes.
+  if (true) {
+    storage_t st;
+    CHECK(counts_in([&] {
+      help::store(st, 128, write_three);
+    }) == allocation_counts{1, 0});
+    CHECK(offered == 128);
+    CHECK(st.is_owned());
+    CHECK(st.capacity() == 128);
+    CHECK(st.view() == TXT("xxx"));
+    CHECK(st.data()[3] == C{});
+    help::dealloc_owned(st);
+  }
+  // Room that fits the inline buffer of a null string gives all of that
+  // buffer, so the writer may use more than was asked for.
+  if (true) {
+    storage_t st;
+    CHECK(counts_in([&] {
+      help::store(st, 1, write_three);
+    }) == allocation_counts{0, 0});
+    CHECK(offered == help::inline_buffer_capacity);
+    CHECK(st.is_inline());
+    CHECK(st.view() == TXT("xxx"));
+    CHECK(st.data()[3] == C{});
+  }
+  // A writer that produces nothing leaves a borrow of the shared empty
+  // string, and the buffer it was offered is freed.
+  if (true) {
+    const auto write_nothing = [](std::span<C>) { return 0UZ; };
+    storage_t st;
+    CHECK(counts_in([&] {
+      help::store(st, 128, write_nothing);
+    }) == allocation_counts{1, 1});
+    CHECK(st.is_static());
+    CHECK(st.size() == 0);
+
+    storage_t small;
+    help::store(small, 1, write_nothing);
+    CHECK(small.is_static());
+  }
+  // With no room asked for, the writer is not called.
+  if (true) {
+    auto is_called = false;
+    storage_t st;
+    help::store(st, 0, [&](std::span<C>) {
+      is_called = true;
+      return 0UZ;
+    });
+    CHECK_FALSE(is_called);
+    CHECK(st.is_static());
   }
 }
 
