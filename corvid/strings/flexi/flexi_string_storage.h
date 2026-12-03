@@ -63,6 +63,8 @@ public:
   using value_type = std::remove_const_t<CharT>;
   using traits_type = std::char_traits<value_type>;
   using view_t = std::basic_string_view<value_type>;
+  using buffer_t = string_buffer<CharT>;
+  using unowned_buffer_t = string_buffer_unowned<CharT>;
 
   constexpr flexi_string_storage() noexcept : cap_{} {}
 
@@ -118,8 +120,7 @@ public:
   }
 
   // The dynamic buffer of a string that owns one.
-  [[nodiscard]] constexpr string_buffer_unowned<CharT>
-  owned_buffer() const noexcept {
+  [[nodiscard]] constexpr unowned_buffer_t owned_buffer() const noexcept {
     assert(is_owned());
     return {.data{ptr_}, .string_size = size_, .buffer_size = cap_ + 1};
   }
@@ -154,7 +155,7 @@ public:
 
   // Own `buffer`, which must have room for `min_owned_capacity` characters
   // and a terminator.
-  constexpr void become_owned(string_buffer_unowned<CharT> buffer) noexcept {
+  constexpr void become_owned(unowned_buffer_t&& buffer) noexcept {
     assert(buffer.data && (buffer.string_size < buffer.buffer_size) &&
            (buffer.buffer_size > min_owned_capacity));
     ptr_ = buffer.data.get();

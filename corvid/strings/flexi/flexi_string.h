@@ -40,10 +40,11 @@
 #include <utility>
 
 #include "flexi_string_concepts.h"
-#include "flexi_string_helpers.h"
 #include "flexi_string_policy.h"
 #include "flexi_string_requests.h"
 #include "flexi_string_storage.h"
+#include "flexi_string_helpers.h"
+
 #include "../cstring_view.h"
 #include "../opt_string_view.h"
 #include "../string_buffer.h"
@@ -176,6 +177,12 @@ public:
   // The two families under this policy.
   using mutable_t = basic_flexi_string<value_type, Policy>;
   using readonly_t = basic_flexi_string<const value_type, Policy>;
+
+  // The types for dynamic and unowned buffers.
+  using mutable_buffer_t = help::mutable_buffer_t;
+  using const_buffer_t = help::const_buffer_t;
+  using buffer_t = help::buffer_t;
+  using unowned_buffer_t = help::unowned_buffer_t;
 
   // The number of characters the inline buffer holds, terminator excluded.
   static constexpr size_t inline_buffer_capacity =
@@ -327,11 +334,10 @@ public:
   // NOLINTEND(google-explicit-constructor)
 
   // Adopt a buffer, as `attach` does.
-  constexpr explicit basic_flexi_string(string_buffer<value_type>&& buffer) {
+  constexpr explicit basic_flexi_string(mutable_buffer_t&& buffer) {
     (void)attach(std::move(buffer));
   }
-  constexpr explicit basic_flexi_string(
-      string_buffer<const value_type>&& buffer)
+  constexpr explicit basic_flexi_string(const_buffer_t&& buffer)
   requires is_readonly
   {
     (void)attach(std::move(buffer));
@@ -339,7 +345,7 @@ public:
 
   // A const buffer that is given up cannot be adopted by a `flexi_string`,
   // and is not copied in its place.
-  basic_flexi_string(string_buffer<const value_type>&&)
+  basic_flexi_string(const_buffer_t&&)
   requires(!is_readonly)
   = delete;
 
@@ -688,11 +694,8 @@ public:
   {
     if (!count) return;
     help::check_length(count);
-    if (null() && (count <= inline_buffer_capacity)) {
-      st_.become_inline(0)[0] = value_type{};
-    } else if (count > capacity()) {
-      help::reallocate(st_, count);
-    }
+    help::null_to_inline_if_fits(st_, count);
+    if (count > capacity()) help::reallocate(st_, count);
   }
 
   // Move a value that fits the inline buffer out of its dynamic buffer, or
@@ -719,9 +722,9 @@ public:
     if constexpr (is_readonly) {
       help::borrow_empty(st_);
     } else {
-      auto* const buffer = null() ? st_.become_inline(0) : st_.data();
+      help::null_to_inline_if_fits(st_, 0);
       st_.set_size(0);
-      buffer[0] = value_type{};
+      st_.data()[0] = {};
     }
   }
 
@@ -791,10 +794,10 @@ public:
   // Returns whether nothing had to be copied. Throws `std::invalid_argument`,
   // leaving the buffer with the caller, when it has no room for a terminator
   // or is const and not terminated.
-  [[nodiscard]] constexpr bool attach(string_buffer<value_type>&& buffer) {
+  [[nodiscard]] constexpr bool attach(mutable_buffer_t&& buffer) {
     return do_attach(buffer);
   }
-  [[nodiscard]] constexpr bool attach(string_buffer<const value_type>&& buffer)
+  [[nodiscard]] constexpr bool attach(const_buffer_t&& buffer)
   requires is_readonly
   {
     return do_attach(buffer);
@@ -806,10 +809,10 @@ public:
   // An owned buffer is handed over as it is. A value that is inline or
   // borrowed is copied to a new buffer first, which can throw. A null string
   // gives a null buffer.
-  [[nodiscard]] constexpr string_buffer<CharT> detach() {
+  [[nodiscard]] constexpr buffer_t detach() {
     if (null()) return {};
     if (!st_.is_owned()) help::make_owned(st_);
-    auto buffer = string_buffer<CharT>::adopt(st_.owned_buffer());
+    auto buffer = buffer_t::adopt(st_.owned_buffer());
     st_.become_null();
     return buffer;
   }
@@ -1295,7 +1298,7 @@ public:
   requires(!is_readonly)
   {
     help::check_length(count);
-    if (null() && (count <= inline_buffer_capacity)) st_.become_inline(0);
+    help::null_to_inline_if_fits(st_, count);
     if (const auto old_capacity = capacity(); count > old_capacity)
       help::reallocate(st_, help::calc_growth(old_capacity, count));
     auto* const buffer = st_.data();
@@ -1561,21 +1564,15 @@ private:
       reset();
       return true;
     }
-    if (buffer.string_size >= buffer.buffer_size)
-      throw std::invalid_argument{
-          "string_buffer has no room for a terminator"};
+    help::check_buffer(buffer);
     const auto count = buffer.string_size;
-    if constexpr (std::is_const_v<Element>) {
-      if (buffer.data[count] != value_type{})
-        throw std::invalid_argument{"string_buffer is not terminated"};
-    }
 
     // A buffer too small for the storage to own has its characters copied.
     if (buffer.buffer_size <= storage_t::min_owned_capacity) {
       help::dealloc_owned(st_);
       auto* const inline_buffer = st_.become_inline(count);
       help::copy_chars(std::span(inline_buffer, count), buffer.text());
-      inline_buffer[count] = value_type{};
+      inline_buffer[count] = {};
       buffer.data.reset();
       return false;
     }

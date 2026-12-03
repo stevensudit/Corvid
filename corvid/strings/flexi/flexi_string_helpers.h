@@ -80,6 +80,12 @@ struct flexi_string_helpers {
   // The mutable string under this policy.
   using mutable_t = basic_flexi_string<value_type, Policy>;
 
+  // The type of a dynamic buffer for this string.
+  using mutable_buffer_t = string_buffer<value_type>;
+  using const_buffer_t = string_buffer<const CharT>;
+  using buffer_t = string_buffer<CharT>;
+  using unowned_buffer_t = string_buffer_unowned<CharT>;
+
   // The number of characters the inline buffer holds, terminator excluded.
   static constexpr size_t inline_buffer_capacity =
       (Policy.inline_size / sizeof(value_type)) - 1;
@@ -253,6 +259,22 @@ struct flexi_string_helpers {
     return string_buffer<value_type>::make(capacity, text);
   }
 
+  // Check that `buffer` can be adopted as the value of a string.
+  //
+  // Throws `std::invalid_argument` when a buffer that is not null has no room
+  // for a terminator, or is const and not terminated.
+  template<CharType Element>
+  static constexpr void check_buffer(const string_buffer<Element>& buffer) {
+    if (buffer.null()) return;
+    if (buffer.string_size >= buffer.buffer_size)
+      throw std::invalid_argument{
+          "string_buffer has no room for a terminator"};
+    if constexpr (std::is_const_v<Element>) {
+      if (buffer.data[buffer.string_size] != value_type{})
+        throw std::invalid_argument{"string_buffer is not terminated"};
+    }
+  }
+
 #pragma endregion
 #pragma region Storage
 
@@ -266,7 +288,7 @@ struct flexi_string_helpers {
     PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
     if (st.is_owned()) {
       // The buffer is freed when its owner is destroyed.
-      const auto owner = string_buffer<CharT>::adopt(st.owned_buffer());
+      const auto owner = buffer_t::adopt(st.owned_buffer());
     }
     PRAGMA_GCC_DIAG(pop)
   }
@@ -275,7 +297,7 @@ struct flexi_string_helpers {
   //
   // `fresh` must be terminated and large enough for `st` to own.
   static constexpr void
-  replace_buffer(storage_t& st, string_buffer<CharT> fresh) noexcept {
+  replace_buffer(storage_t& st, buffer_t&& fresh) noexcept {
     dealloc_owned(st);
     st.become_owned(fresh.release());
   }
