@@ -1619,12 +1619,16 @@ private:
     help::null_to_inline_if_fits(st_, added);
 
     const auto old = st_.span();
+    const auto replaced = old.subspan(pos, removed);
     const auto new_size = help::calc_new_size(old.size(), removed, added);
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
-      help::replace_in_fresh(st_, help::calc_growth(old_capacity, new_size),
-          pos, removed, added,
-          [&](std::span<value_type> to) { help::copy_chars(to, text); });
+      help::reallocate_replacing(st_,
+          help::calc_growth(old_capacity, new_size), replaced,
+          [&](std::span<value_type> room) {
+            help::copy_chars(room.first(added), text);
+            return added;
+          });
       return *this;
     }
 
@@ -1643,7 +1647,7 @@ private:
       help::move_chars(new_tail, old_tail);
       help::copy_chars(hole, copy.text());
     } else {
-      help::replace_from_self(old.subspan(pos, removed), text, old_tail);
+      help::replace_from_self(replaced, text, old_tail);
     }
     st_.set_size(new_size);
     buffer[new_size] = value_type{};
@@ -1662,9 +1666,12 @@ private:
     const auto new_size = help::calc_new_size(old.size(), removed, added);
 
     if (const auto old_capacity = capacity(); new_size > old_capacity) {
-      help::replace_in_fresh(st_, help::calc_growth(old_capacity, new_size),
-          pos, removed, added,
-          [&](std::span<value_type> to) { help::fill_chars(to, ch); });
+      help::reallocate_replacing(st_,
+          help::calc_growth(old_capacity, new_size), old.subspan(pos, removed),
+          [&](std::span<value_type> room) {
+            help::fill_chars(room.first(added), ch);
+            return added;
+          });
       return *this;
     }
 

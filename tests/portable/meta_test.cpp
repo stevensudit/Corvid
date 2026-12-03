@@ -382,6 +382,16 @@ TEST_CASE("FunctionVoidReturn", "[MetaTest]") {
   CHECK_FALSE((CallableReturningNonVoid<FNV1, int>));
   CHECK(CallableReturningNonVoid<FNI0>);
   CHECK((CallableReturningNonVoid<FNI1, int>));
+
+  // `InvocableR` takes the result type first and then the arguments, and
+  // accepts a result that converts to it.
+  static_assert(InvocableR<FNI0, int>);
+  static_assert(InvocableR<FNI0, size_t>);
+  static_assert(InvocableR<FNI1, long, int>);
+  static_assert(!InvocableR<FNI1, int>);
+  static_assert(!InvocableR<FNI0, int*>);
+  static_assert(!InvocableR<FNV0, int>);
+  static_assert(!InvocableR<int, int>);
 }
 
 #pragma endregion

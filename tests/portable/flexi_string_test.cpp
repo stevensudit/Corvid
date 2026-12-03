@@ -2659,6 +2659,18 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     buffer.overwrite(view_t{});
     CHECK(buffer.string_size == 0);
     CHECK(buffer.data[0] == C{});
+
+    // A callable given no count is handed all the room, and returns how much
+    // of it was used.
+    buffer.overwrite([&](std::span<C> room) {
+      offered = room.size();
+      room[0] = CHR('y');
+      return 1UZ;
+    });
+    CHECK(offered == 7);
+    CHECK(buffer.string_size == 1);
+    CHECK(buffer.data[0] == CHR('y'));
+    CHECK(buffer.data[1] == C{});
   }
   // A buffer goes around: out of one string, into another, and into the
   // other family.

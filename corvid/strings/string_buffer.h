@@ -134,6 +134,22 @@ struct string_buffer {
     string_size = count;
   }
 
+  // `overwrite` replaces the text with the characters that `write` produces,
+  // and terminates it.
+  //
+  // `write` is handed all the room the buffer has for characters, none of
+  // which is initialized, and returns how many it produced.
+  constexpr void overwrite(InvocableR<size_t, std::span<CharT>> auto&& write)
+  requires(!std::is_const_v<CharT>)
+  {
+    assert(buffer_size);
+    const auto count =
+        static_cast<size_t>(write(std::span(data.get(), buffer_size - 1)));
+    assert(count < buffer_size);
+    data[count] = CharT{};
+    string_size = count;
+  }
+
   // Replace the text with a copy of `text`, and terminate it.
   //
   // The size of `text` must be less than `buffer_size`.

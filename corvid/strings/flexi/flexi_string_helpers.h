@@ -41,6 +41,7 @@
 #include "../opt_string_view.h"
 #include "../string_buffer.h"
 #include "../../meta/concepts.h"
+#include "../../meta/containers.h"
 #include "../../meta/crossplatform.h"
 
 // Flexi string helpers
@@ -172,6 +173,8 @@ struct flexi_string_helpers {
   // spans may then point anywhere, null included.
   static constexpr void copy_chars(span_t to, const_span_t from) {
     assert(to.size() == from.size());
+    // Constant evaluation cannot order unrelated pointers.
+    if !consteval { assert(is_disjoint(to, from)); }
     // gcc -Wrestrict: false positive on a path it invents through the
     // self-overlap branch of the string's `do_replace`.
     PRAGMA_GCC_DIAG(push)
@@ -314,22 +317,30 @@ struct flexi_string_helpers {
     replace_buffer(st, allocate(capacity, st.view()));
   }
 
-  // Replace the `removed` characters at `pos` with `added` characters that
-  // `write` produces, building the result in a fresh dynamic buffer with room
-  // for `capacity` characters, which `st` then owns.
+  // `reallocate_replacing` moves the value of `st` to a fresh dynamic buffer
+  // with room for `capacity` characters, replacing the part of it that
+  // `replace` covers with the characters that `write` produces.
   //
-  // `write` is handed exactly the characters to produce, and may read from the
-  // current value, which is freed only afterwards. `pos` and `removed` must be
-  // within the value, and `capacity` must be at least the size of the result.
-  static constexpr void replace_in_fresh(storage_t& st, size_t capacity,
-      size_t pos, size_t removed, size_t added,
-      std::invocable<span_t> auto&& write) {
-    const auto kept = st.view();
+  // `write` is handed the room it may fill, which is all of the buffer that
+  // the kept characters do not need, and returns how many characters it
+  // produced. It may read from the current value, which is freed only
+  // afterwards. `replace` must lie within the value, and `capacity` must be at
+  // least the number of characters kept.
+  static constexpr void reallocate_replacing(storage_t& st, size_t capacity,
+      const_span_t replace, InvocableR<size_t, span_t> auto&& write) {
+    const const_span_t kept(st.span());
+    const const_span_t head(kept.data(), replace.data());
+    const const_span_t tail(replace.data() + replace.size(),
+        kept.data() + kept.size());
     auto fresh = allocate(capacity);
-    fresh.overwrite(kept.size() - removed + added, [&](span_t to) {
-      copy_chars(to.first(pos), kept.substr(0, pos));
-      write(to.subspan(pos, added));
-      copy_chars(to.subspan(pos + added), kept.substr(pos + removed));
+    fresh.overwrite([&](span_t to) {
+      copy_chars(to.first(head.size()), head);
+      const auto room =
+          to.subspan(head.size(), to.size() - head.size() - tail.size());
+      const auto added = static_cast<size_t>(write(room));
+      assert(added <= room.size());
+      copy_chars(to.subspan(head.size() + added, tail.size()), tail);
+      return head.size() + added + tail.size();
     });
     replace_buffer(st, std::move(fresh));
   }

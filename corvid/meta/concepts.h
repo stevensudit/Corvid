@@ -443,6 +443,12 @@ concept CallableReturningNonVoid = requires(F f, Args&&... args) {
   } -> std::same_as<std::invoke_result_t<F, Args...>>;
 } && (!std::is_void_v<std::invoke_result_t<F, Args...>>);
 
+// `F` must be callable with `Args` and return something convertible to `R`.
+template<typename F, typename R, typename... Args>
+concept InvocableR =
+    std::invocable<F, Args...> &&
+    std::convertible_to<std::invoke_result_t<F, Args...>, R>;
+
 // Concept for a parameter that can be consumed by moving it (such as into a
 // `std::function`). We use this to constrain universal references to rvalues
 // we can move from, so that a universal reference acts like an rvalue
