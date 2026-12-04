@@ -76,10 +76,10 @@
 // A `readonly_string` borrows only when the call site says so. A literal, or
 // anything passed to `borrow_static`, is shared by every copy. Something
 // passed to `borrow_unchecked` is borrowed by that one string, and a copy of
-// it owns its characters:
+// it is deep:
 //
 //   std::map<readonly_string, int> m;
-//   m.emplace("no buffer is allocated for this key"_rs, 1);
+//   m.emplace("no buffer is dynamically allocated for this long key"_rs, 1);
 //   readonly_string key{borrow_unchecked(line)};
 //   m.emplace(key, 2);  // the stored key is an owned copy
 //
@@ -96,8 +96,10 @@
 // A `flexi_string` can be resized without initializing what is exposed, for
 // use as a buffer that something else fills:
 //
+//   // Use full capacity without initializing, then resize it to the number of
+//   // chars filled by `sv`, which is a `std::string_view`.
 //   s.resize_uninitialized(s.capacity());
-//   s.resize_uninitialized(fill(s.data(), s.size()));
+//   s.resize_uninitialized(sv.copy(s.data(), s.size()));
 
 namespace corvid {
 inline namespace flexistring {
@@ -109,33 +111,35 @@ inline namespace flexistring {
 //
 // A const-qualified `CharT` selects the read-only family, in the way that
 // `std::span<const T>` relates to `std::span<T>`. The two families are
-// unrelated types. `flexi_string` is `basic_flexi_string<char>` and
-// `readonly_string` is `basic_flexi_string<const char>`.
+// unrelated types with well-defined conversions. `basic_flexi_string<char>`
+// and `basic_flexi_string<const char>` are aliased as `flexi_string` and
+// `readonly_string`, respectively.
 //
-// Every string is in one of five states, and a `flexi_string` is only ever in
-// the first three:
+// Every string is in one of five states, and a `flexi_string` is only ever
+// in the first three:
 //
 // - A Null string has no buffer at all. This is the default-constructed and
 //   the moved-from state. It behaves as empty, except that `data()` is
-//   `nullptr`.
+//   `nullptr`, so `null` and `same` distinguishes them.
 // - An Inline string keeps its characters inside the object.
 // - An Owned string keeps them in a dynamic buffer that it frees.
 // - A Static string borrows a buffer promised to outlive every copy and
 //   never change. A copy shares it.
-// - An Unchecked string borrows with no promise. A copy owns its characters,
-//   and a move keeps the borrow.
+// - An Unchecked string borrows with no promise. A copy of it is deep, while a
+//   move keeps the borrow.
 //
 // A string uses its inline buffer for a new value only when the string is null
 // or already inline. A value held anywhere else keeps the string out of inline
 // mode until it becomes null, is moved onto, or is asked to `shrink_to_fit`.
-// The promise this buys is that such a value keeps its address when the
-// string is moved.
+// The promise this buys is that such a value keeps its address when the string
+// is moved.
 //
-// A `readonly_string` never writes to a buffer it already holds. Assigning it
-// a value that it must own always allocates a fresh buffer, unless the value
-// fits the inline buffer and the rule above allows it.
+// A `readonly_string` never writes to a buffer it already holds. Therefore,
+// assigning it a value that it must own always allocates a fresh buffer,
+// unless the value fits the inline buffer and the rule above allows it.
 //
-// If a member throws, the string is unchanged.
+// The class offers the strong exception guarantee: if a member throws, the
+// string is unchanged.
 template<CharType CharT, flexi_string_policy Policy>
 class basic_flexi_string {
   static_assert(Policy.storage == storage_policy::inline_or_dynamic,
@@ -149,7 +153,6 @@ class basic_flexi_string {
 
 #pragma region Types
 private:
-  // The functions that are not members, and what follows from the policy.
   using help = implementation::flexi_string_helpers<CharT, Policy>;
 
 public:
@@ -171,7 +174,6 @@ public:
   using const_reverse_iterator = std::reverse_iterator<const_iterator>;
   static constexpr size_t npos = view_t::npos;
 
-  // Whether this is the read-only family.
   static constexpr bool is_readonly = help::is_readonly;
 
   // The two families under this policy.
@@ -693,7 +695,7 @@ public:
   requires(!is_readonly)
   {
     if (!count) return;
-    help::check_length(count);
+    help::check_against_max_length(count);
     help::null_to_inline_if_fits(st_, count);
     if (count > capacity()) help::reallocate(st_, count);
   }
@@ -1295,7 +1297,7 @@ public:
   constexpr void resize_uninitialized(size_t count)
   requires(!is_readonly)
   {
-    help::check_length(count);
+    help::check_against_max_length(count);
     help::null_to_inline_if_fits(st_, count);
     if (const auto old_capacity = capacity(); count > old_capacity)
       help::reallocate(st_, help::calc_growth(old_capacity, count));

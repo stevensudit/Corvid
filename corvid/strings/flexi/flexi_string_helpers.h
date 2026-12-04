@@ -118,6 +118,7 @@ struct flexi_string_helpers {
     return gathered;
   }
 
+  // Count the number of characters between two iterators.
   [[nodiscard]] static constexpr size_t
   count_from_iters(const_iterator first, const_iterator last) noexcept {
     return static_cast<size_t>(last - first);
@@ -131,25 +132,36 @@ struct flexi_string_helpers {
     return (std::numeric_limits<ptrdiff_t>::max() / sizeof(value_type)) - 1;
   }
 
-  static constexpr void check_length(size_t count) {
+  static constexpr void check_against_max_length(size_t count) {
     if (count > max_size()) throw std::length_error{"flexi_string length"};
   }
   static constexpr void check_pos(size_t pos, size_t size, const char* what) {
     if (pos > size) throw std::out_of_range{what};
   }
 
-  // The size after `removed` of `old_size` characters give way to `added`,
-  // which must be one the string can have.
+  // Calculate the size of a string after a replacement.
+  //
+  // The string has `old_size` characters, of which `removed` are taken out,
+  // and then `added` new ones are put in. `removed` must not exceed
+  // `old_size`. Throws `std::length_error` when the result would exceed
+  // `max_size()`.
   [[nodiscard]] static constexpr size_t
   calc_new_size(size_t old_size, size_t removed, size_t added) {
+    assert(removed <= old_size);
     const auto kept = old_size - removed;
     if (added > max_size() - kept)
       throw std::length_error{"flexi_string length"};
     return kept + added;
   }
 
-  // The capacity for a new dynamic buffer that must hold `needed` characters
-  // in place of one of capacity `current`, which is at least twice `current`.
+  // Calculate the capacity of the dynamic buffer that replaces one that is too
+  // small.
+  //
+  // `current` is the capacity being outgrown, and `needed` is the number of
+  // characters that the new buffer must hold. The result is guaranteed to be
+  // big enough to hold `needed` without being smaller than the minimum or
+  // larger than the maximum. For now, it doubles the current capacity until it
+  // is big enough.
   [[nodiscard]] static constexpr size_t
   calc_growth(size_t current, size_t needed) noexcept {
     const auto doubled =
@@ -172,7 +184,7 @@ struct flexi_string_helpers {
 #pragma endregion
 #pragma region Characters
 
-  // Copy, shift or fill characters.
+  // Copy, shift, or fill characters.
   //
   // `from` must be the same size as `to`, and only `move_chars` allows them to
   // overlap. Nothing is read or written when there are no characters, so the
@@ -251,11 +263,11 @@ struct flexi_string_helpers {
   // Make a buffer with room for `capacity` characters, as
   // `string_buffer::make` does, after checking that a string can be that long.
   [[nodiscard]] static constexpr auto allocate(size_t capacity) {
-    check_length(capacity);
+    check_against_max_length(capacity);
     return string_buffer<value_type>::make(capacity);
   }
   [[nodiscard]] static constexpr auto allocate(size_t capacity, view_t text) {
-    check_length(capacity);
+    check_against_max_length(capacity);
     return string_buffer<value_type>::make(capacity, text);
   }
 
