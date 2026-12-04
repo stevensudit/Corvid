@@ -553,6 +553,29 @@ TEST_CASE("Cast", "[CStringViewTest]") {
 #pragma region Equal
 
 TEST_CASE("CStringViewTestEqual", "[CStringViewTestEqual]") {
+  // Comparison with `nullptr` or `std::nullopt` itself asks whether the view
+  // is null, so an empty view is unequal to both. A pointer that happens to
+  // be null is a string, and compares as empty.
+  if (true) {
+    const cstring_view null_view;
+    const auto empty_view = ""_csv;
+    const char* const null_pointer = nullptr;
+    CHECK(null_view == nullptr);
+    CHECK(nullptr == null_view);
+    CHECK(null_view == std::nullopt);
+    CHECK(std::nullopt == null_view);
+    CHECK(empty_view != nullptr);
+    CHECK(empty_view != std::nullopt);
+    CHECK("abc"_csv != nullptr);
+    CHECK(empty_view == null_pointer);
+    CHECK(empty_view == null_view);
+    CHECK(is_null_string(std::nullopt));
+    static_assert(
+        !std::three_way_comparable_with<cstring_view, std::nullptr_t>);
+    static_assert(
+        !std::three_way_comparable_with<cstring_view, std::nullopt_t>);
+  }
+
   // sv
   CHECK("abc"sv == "abc");
   CHECK("abc"sv == "abc"sv);

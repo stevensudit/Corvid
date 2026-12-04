@@ -208,6 +208,7 @@ public:
   // Null.
   constexpr basic_flexi_string() noexcept = default;
   constexpr explicit basic_flexi_string(std::nullptr_t) noexcept {}
+  constexpr explicit basic_flexi_string(std::nullopt_t) noexcept {}
 
   // Implicit conversion from `nullptr` is rejected, and so is any use of a
   // literal 0 as a null pointer. Without these, either would reach the
@@ -228,7 +229,7 @@ public:
   // Move.
   //
   // The buffer is transferred, with its address and capacity, unless the value
-  // was inline. `other` is left null.
+  // was inline, in which case it is copied. `other` is left null.
   constexpr basic_flexi_string(basic_flexi_string&& other) noexcept {
     st_.take(other.st_);
   }
@@ -241,7 +242,6 @@ public:
   //
   // By matching directly on `std::same_as`, we avoid unwanted conversions,
   // such as from the borrow wrappers.
-  //
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr basic_flexi_string(std::same_as<mutable_t> auto&& other) noexcept
   requires is_readonly
@@ -264,7 +264,7 @@ public:
     do_assign(oview_t{text});
   }
 
-  // The other `std::basic_string` constructors.
+  // The other constructors, mirroring those of `std::basic_string`.
   constexpr basic_flexi_string(const value_type* text, size_t count) {
     do_assign(oview_t(text, count));
   }
@@ -295,7 +295,7 @@ public:
 
   // From anything else that converts to a view, as a copy.
   //
-  // A source for which `is_null_string` is true gives a null string.
+  // A source for which `is_null_string` is true produces a null string.
   template<typename T>
   requires BasicStringViewLike<T, value_type> &&
            (!std::same_as<T, basic_flexi_string>)
@@ -309,11 +309,11 @@ public:
   constexpr explicit basic_flexi_string(const std::optional<T>& text) {
     if (text) *this = basic_flexi_string{*text};
   }
+  // NOLINTBEGIN(google-explicit-constructor)
 
   // Borrow, without copying.
   //
   // A null source gives a null string.
-  // NOLINTBEGIN(google-explicit-constructor)
   constexpr basic_flexi_string(
       implementation::static_borrow<value_type> source) noexcept
   requires is_readonly
@@ -339,16 +339,15 @@ public:
 
   // Adopt a buffer, as `attach` does.
   constexpr explicit basic_flexi_string(mutable_buffer_t&& buffer) {
-    (void)attach(std::move(buffer));
+    attach(std::move(buffer));
   }
   constexpr explicit basic_flexi_string(const_buffer_t&& buffer)
   requires is_readonly
   {
-    (void)attach(std::move(buffer));
+    attach(std::move(buffer));
   }
 
-  // A const buffer that is given up cannot be adopted by a `flexi_string`,
-  // and is not copied in its place.
+  // A const buffer cannot be adopted by a `flexi_string`.
   basic_flexi_string(const_buffer_t&&)
   requires(!is_readonly)
   = delete;
@@ -360,38 +359,39 @@ public:
 
   // Copy assignment.
   //
-  // A null source makes the string null. A Static source is shared. Any other
-  // value is copied. A `flexi_string` reuses a dynamic buffer that is large
-  // enough, and a `readonly_string` stores it as a new value. Assignment of a
-  // string to itself does nothing.
+  // A null source makes the string null. When borrowing is allowed, a Static
+  // source is shared. Any other value is copied.
+  //
+  // A `flexi_string` reuses a dynamic buffer that is large enough, while a
+  // `readonly_string` stores it as a new value. Self-assignment does nothing.
   constexpr basic_flexi_string& operator=(const basic_flexi_string& other) {
-    if (this == &other) return *this;
-    return do_copy(other);
+    return assign(other);
   }
 
   // Move assignment.
   //
   // The string takes over the state of `other`, releasing what it held, and
-  // `other` is left null. Assignment of a string to itself does nothing.
+  // `other` is left null. When possible, the dynamic buffer of `other` is
+  // transferred. For `readonly_string`, this overload also allows move
+  // assignment from the temporary produced by implicit conversion from
+  // `borrow_static` or `borrow_unchecked`. Self-assignment does nothing.
   //
   // `other` must not borrow from a buffer that this string holds.
   constexpr basic_flexi_string& operator=(
       basic_flexi_string&& other) noexcept {
-    if (this == &other) return *this;
-    assert(!help::does_borrow_from(other.st_, st_));
-    help::dealloc_owned(st_);
-    st_.take(other.st_);
-    return *this;
+    return assign(std::move(other));
   }
 
-  // Assignment of `nullptr`, which makes the string null.
+  // Assignment of `nullptr` or `std::nullopt`, which makes the string null.
   constexpr basic_flexi_string& operator=(std::nullptr_t) noexcept {
-    reset();
-    return *this;
+    return assign(nullptr);
+  }
+  constexpr basic_flexi_string& operator=(std::nullopt_t) noexcept {
+    return assign(std::nullopt);
   }
 
-  // Assignment to a `flexi_string` from the sources that `std::basic_string`
-  // accepts, each as a copy.
+  // Assignments to a `flexi_string`, mirroring those of `std::basic_string`,
+  // each as a copy.
   //
   // A null source makes the string null.
   constexpr basic_flexi_string& operator=(const value_type* text)
@@ -423,30 +423,55 @@ public:
   operator=(std::same_as<readonly_t> auto&& other)
   requires(!is_readonly)
   {
-    do_assign(other.view());
-    other.reset();
-    return *this;
+    // False positive: the constraint admits only an rvalue.
+    //
+    // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
+    return assign(std::move(other));
   }
 
-  // `assign` replaces the value with what its arguments describe, which are
-  // those of the `std::basic_string` overload set.
+  // `assign` replaces the value, and is what the assignment operators call.
   //
-  // Given a string of the same type, it does what the matching assignment
-  // operator does. A copied `readonly_string` therefore shares a Static
-  // source, and a moved string gives up its buffer, or has its characters
-  // copied when they are inline.
+  // Each form with the same parameter as an assignment operator behaves as
+  // described for that operator above, whether copying or moving. The other
+  // forms offer a proper superset of what the operators support, such as a
+  // pointer with a count or a count with a character. Each of those copies its
+  // source, so it never borrows.
   //
-  // Given anything else, it copies. A `readonly_string` then holds a copy even
-  // when the characters are static, so you need to explicitly use
-  // `borrow_static` or `borrow_unchecked` to avoid this.
+  // A `readonly_string` has no form that names `borrow_static` or
+  // `borrow_unchecked`, and needs none. Both move assignment and the move form
+  // of `assign` accept what those return through implicit conversion, and the
+  // string then borrows:
+  //
+  //   key = borrow_static(name);
+  //   key.assign(borrow_unchecked(line));
   //
   // A null source makes the string null. A `ch` of 0 is the NUL character, so
   // `assign(count, 0)` fills with it.
   constexpr basic_flexi_string& assign(const basic_flexi_string& other) {
-    return *this = other;
+    if (this == &other) return *this;
+    return do_copy(other);
   }
   constexpr basic_flexi_string& assign(basic_flexi_string&& other) noexcept {
-    return *this = std::move(other);
+    if (this == &other) return *this;
+    assert(!help::does_borrow_from(other.st_, st_));
+    help::dealloc_owned(st_);
+    st_.take(other.st_);
+    return *this;
+  }
+  constexpr basic_flexi_string& assign(std::same_as<readonly_t> auto&& other)
+  requires(!is_readonly)
+  {
+    do_assign(other.view());
+    other.reset();
+    return *this;
+  }
+  constexpr basic_flexi_string& assign(std::nullptr_t) noexcept {
+    reset();
+    return *this;
+  }
+  constexpr basic_flexi_string& assign(std::nullopt_t) noexcept {
+    reset();
+    return *this;
   }
   constexpr basic_flexi_string& assign(const value_type* text) {
     return do_assign(oview_t{text});
@@ -489,11 +514,9 @@ public:
   }
 
   // Exchange values, buffers included.
-  //
-  // Neither string may borrow from the inline buffer of the other.
   constexpr void swap(basic_flexi_string& other) noexcept {
-    // Check for edge case where one string borrows from the inline buffer of
-    // the other.
+    // Check for the edge case where one string borrows from the inline buffer
+    // of the other. See comment for `borrow_unchecked`.
     assert(!help::does_borrow_from_inline(other.st_, st_));
     assert(!help::does_borrow_from_inline(st_, other.st_));
     basic_flexi_string held{std::move(*this)};
@@ -525,7 +548,10 @@ public:
 #pragma endregion
 #pragma region Optional
 
-  // The interface of `std::optional`, with null as the absent state.
+  // Interface mirroring that of `std::optional<std::basic_string>`, with null
+  // as the absent state. Like the `string_view_wrapper` classes, we also
+  // provide an explicit Boolean conversion, which is true when the string has
+  // a value, meaning it is not null.
   [[nodiscard]] constexpr bool has_value() const noexcept { return !null(); }
   [[nodiscard]] constexpr explicit operator bool() const noexcept {
     return has_value();
@@ -804,13 +830,13 @@ public:
   // contents are copied to the inline buffer. A null buffer makes the string
   // null. A mutable buffer need not be terminated. A const one must be.
   //
-  // Returns whether nothing had to be copied. Throws `std::invalid_argument`,
+  // Returns whether copying was avoided. Throws `std::invalid_argument`,
   // leaving the buffer with the caller, when it has no room for a terminator
-  // or is const and not terminated.
-  [[nodiscard]] constexpr bool attach(mutable_buffer_t&& buffer) {
+  // or it is const and not terminated.
+  constexpr bool attach(mutable_buffer_t&& buffer) {
     return do_attach(buffer);
   }
-  [[nodiscard]] constexpr bool attach(const_buffer_t&& buffer)
+  constexpr bool attach(const_buffer_t&& buffer)
   requires is_readonly
   {
     return do_attach(buffer);
@@ -954,13 +980,24 @@ public:
     return l.view() <=> oview_t{r}.view();
   }
 
-  // Comparison with `nullptr` itself is rejected.
+  // Comparison with `nullptr` or `std::nullopt` itself, which is whether the
+  // string is null.
   //
-  // `operator==` treats null and empty alike, so `s == nullptr` would be true
-  // for an empty string that is not null, which is not what it appears to
-  // ask. `null` asks that question.
-  friend bool operator==(const basic_flexi_string&, std::nullptr_t) = delete;
+  // This is a test of presence and not of content, so an empty string that is
+  // not null is unequal to both, as an engaged `std::optional` is unequal to
+  // `std::nullopt`. It differs from comparing with a pointer variable that
+  // happens to be null, which is a string like any other and compares as
+  // empty. Neither is ordered against a string.
+  [[nodiscard]] friend constexpr bool
+  operator==(const basic_flexi_string& l, std::nullptr_t) noexcept {
+    return l.null();
+  }
+  [[nodiscard]] friend constexpr bool
+  operator==(const basic_flexi_string& l, std::nullopt_t) noexcept {
+    return l.null();
+  }
   friend auto operator<=>(const basic_flexi_string&, std::nullptr_t) = delete;
+  friend auto operator<=>(const basic_flexi_string&, std::nullopt_t) = delete;
 
 #pragma endregion
 #pragma region Substrings

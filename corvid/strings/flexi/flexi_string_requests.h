@@ -106,6 +106,14 @@ void borrow_static(basic_flexi_string<CharT, Policy>&&) = delete;
 // `borrow_static`.
 //
 //   readonly_string key{borrow_unchecked(line)};
+//
+// Do not borrow from a `flexi_string` or `readonly_string` that holds its
+// value in its inline buffer. Moving or swapping that string moves the
+// characters with it, which leaves the borrow dangling. Call
+// `stabilize_address` on the source first, so that the value is in a dynamic
+// buffer, which keeps its address through a move or a swap:
+//
+//   readonly_string key{borrow_unchecked(name.stabilize_address())};
 template<CharType CharT>
 [[nodiscard]] constexpr implementation::unchecked_borrow<CharT>
 borrow_unchecked(const CharT* source) {

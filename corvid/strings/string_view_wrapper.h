@@ -56,12 +56,15 @@ concept CharTypePointerHolder = requires(const T& s) {
 // `is_null_string` determines whether `s` counts as a null string, which is
 // distinct from an empty one.
 //
-// These are null: `nullptr` itself, an object whose `null` member returns
-// true, an empty `std::optional`, a `std::basic_string_view` whose `data` is
-// null, and a null pointer to characters, whether raw or returned by the `get`
-// of a smart pointer. Nothing else is. A `null` member, when there is one,
-// outranks `get`.
+// These are null: `nullptr` itself, `std::nullopt` itself, an object whose
+// `null` member returns true, an empty `std::optional`, a
+// `std::basic_string_view` whose `data` is null, and a null pointer to
+// characters, whether raw or returned by the `get` of a smart pointer. Nothing
+// else is. A `null` member, when there is one, outranks `get`.
 [[nodiscard]] constexpr bool is_null_string(std::nullptr_t) noexcept {
+  return true;
+}
+[[nodiscard]] constexpr bool is_null_string(std::nullopt_t) noexcept {
   return true;
 }
 template<details::NullReporting T>
@@ -361,6 +364,25 @@ public:
       const T& r) noexcept(noexcept(from_viewable(r))) {
     return l.view() <=> from_viewable(r);
   }
+
+  // Comparison with `nullptr` or `std::nullopt` itself, which is whether the
+  // view is null.
+  //
+  // This is a test of presence and not of content, so an empty view that is
+  // not null is unequal to both, as an engaged `std::optional` is unequal to
+  // `std::nullopt`. It differs from comparing with a pointer variable that
+  // happens to be null, which is a string like any other and compares as
+  // empty. Neither is ordered against a view.
+  [[nodiscard]] friend constexpr bool
+  operator==(const child_t& l, std::nullptr_t) noexcept {
+    return l.null();
+  }
+  [[nodiscard]] friend constexpr bool
+  operator==(const child_t& l, std::nullopt_t) noexcept {
+    return l.null();
+  }
+  friend auto operator<=>(const child_t&, std::nullptr_t) = delete;
+  friend auto operator<=>(const child_t&, std::nullopt_t) = delete;
 
   friend std::basic_ostream<char_t>&
   operator<<(std::basic_ostream<char_t>& os, const child_t& d) {

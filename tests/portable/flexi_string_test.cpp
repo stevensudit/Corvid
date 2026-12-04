@@ -614,9 +614,14 @@ TEMPLATE_TEST_CASE("Rejected forms", "[FlexiStringTest]", STRING_CHARS) {
   static_assert(!can_be_buffer_char<unsigned char>);
   static_assert(!can_be_string_char<C*> && !can_be_buffer_char<C*>);
 
-  // Neither family compares with `nullptr` itself.
-  static_assert(!can_compare<FS, std::nullptr_t>);
-  static_assert(!can_compare<RS, std::nullptr_t>);
+  // Both families compare for equality with `nullptr` and `std::nullopt`
+  // themselves, and are not ordered against either.
+  static_assert(can_compare<FS, std::nullptr_t>);
+  static_assert(can_compare<RS, std::nullptr_t>);
+  static_assert(can_compare<FS, std::nullopt_t>);
+  static_assert(can_compare<RS, std::nullopt_t>);
+  static_assert(!std::three_way_comparable_with<FS, std::nullptr_t>);
+  static_assert(!std::three_way_comparable_with<RS, std::nullopt_t>);
   static_assert(can_compare<FS, const C*>);
   static_assert(can_compare<RS, const C*>);
   SUCCEED();
@@ -729,8 +734,34 @@ TEMPLATE_TEST_CASE("Null", "[FlexiStringTest]", ALL_STRINGS) {
     CHECK(S{cview_of<C>{}}.null());
     CHECK(S{std::optional<oracle_of<C>>{}}.null());
     CHECK(S{S{}}.null());
+    // Comparison with `nullptr` or `std::nullopt` itself asks whether the
+    // string is null, so an empty string is unequal to both. A pointer that
+    // happens to be null is a string, and compares as empty.
+    const S null_string;
+    const S empty_string{TXT("")};
+    CHECK(null_string == nullptr);
+    CHECK(nullptr == null_string);
+    CHECK(null_string == std::nullopt);
+    CHECK(empty_string != nullptr);
+    CHECK(empty_string != std::nullopt);
+    CHECK(S{fox} != nullptr);
+    CHECK(empty_string == null_pointer);
+    CHECK(empty_string == null_string);
+
+    CHECK(S{std::nullopt}.null());
+    static_assert(!std::is_convertible_v<std::nullopt_t, S>);
     S assigned{fox};
+    assigned = std::nullopt;
+    CHECK(assigned.null());
+    assigned.assign(fox);
+    assigned.assign(std::nullopt);
+    CHECK(assigned.null());
+    assigned.assign(fox);
     assigned = nullptr;
+    CHECK(assigned.null());
+    assigned.assign(fox);
+    static_assert(noexcept(assigned.assign(nullptr)));
+    assigned.assign(nullptr);
     CHECK(assigned.null());
     assigned.assign(fox);
     assigned.assign(view_t{});
@@ -1064,6 +1095,14 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     assigned = borrow_static(text);
     CHECK(assigned.data() == text);
     CHECK(assigned.ownership() == string_ownership::static_borrow);
+    // The buffer that held the old value is freed, and nothing is allocated.
+    RS by_name{fox};
+    REQUIRE(by_name.ownership() == string_ownership::dynamic_buffer);
+    CHECK(counts_in([&] {
+      by_name.assign(borrow_static(text));
+    }) == allocation_counts{0, 1});
+    CHECK(by_name.data() == text);
+    CHECK(by_name.ownership() == string_ownership::static_borrow);
   }
   // An Unchecked borrow does too.
   if (true) {
@@ -1078,6 +1117,21 @@ TEMPLATE_TEST_CASE("Construction of a read-only string", "[FlexiStringTest]",
     assigned = borrow_unchecked(source);
     CHECK(assigned.data() == source.data());
     CHECK(assigned.ownership() == string_ownership::unchecked_borrow);
+    RS by_name;
+    CHECK(
+        counts_in([&] { by_name.assign(borrow_unchecked(source)); }) == none);
+    CHECK(by_name.data() == source.data());
+    CHECK(by_name.ownership() == string_ownership::unchecked_borrow);
+  }
+  // A borrow from a string whose address was stabilized first survives a
+  // move of that string, which a borrow from its inline buffer would not.
+  if (true) {
+    RS name{TXT("abc")};
+    REQUIRE(name.ownership() == string_ownership::inline_buffer);
+    const RS key{borrow_unchecked(name.stabilize_address())};
+    const RS moved{std::move(name)};
+    CHECK(key.data() == moved.data());
+    CHECK(holds(key, TXT("abc")));
   }
   // Every terminated source can be borrowed.
   if (true) {
@@ -1813,6 +1867,14 @@ TEMPLATE_TEST_CASE("Copy assignment to a mutable string", "[FlexiStringTest]",
     if (!is_null) CHECK(from_rvalue.data() != source_data);
     // NOLINTNEXTLINE(bugprone-use-after-move)
     CHECK(source.null());
+
+    // `assign` does the same, leaving its source null too.
+    auto assigned_source = make_readonly<C>(source_was, text);
+    FS assigned{make_text<C>(100)};
+    assigned.assign(std::move(assigned_source));
+    CHECK(assigned == fresh);
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    CHECK(assigned_source.null());
   }
   // A string assigned to itself is untouched.
   if (true) {

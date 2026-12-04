@@ -582,6 +582,18 @@ TEST_CASE("Reslicing", "[OptStringViewTest]") {
 #pragma region Equal
 
 TEST_CASE("OptStringViewTestEqual", "[OptStringViewTestEqual]") {
+  // Comparison with `nullptr` or `std::nullopt` itself asks whether the view
+  // is null, so an empty view is unequal to both.
+  if (true) {
+    const opt_string_view null_view;
+    const opt_string_view empty_view{""};
+    CHECK(null_view == nullptr);
+    CHECK(null_view == std::nullopt);
+    CHECK(empty_view != nullptr);
+    CHECK(empty_view != std::nullopt);
+    CHECK(empty_view == null_view);
+  }
+
   // sv
   CHECK("abc"sv == "abc");
   CHECK("abc"sv == "abc"sv);
