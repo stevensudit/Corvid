@@ -39,18 +39,18 @@
 #include <type_traits>
 #include <utility>
 
-#include "flexi_string_policy.h"
-#include "flexi_string_concepts.h"
-#include "flexi_string_requests.h"
-#include "flexi_string_storage.h"
-#include "flexi_string_helpers.h"
-
 #include "../cstring_view.h"
 #include "../opt_string_view.h"
 #include "../string_buffer.h"
 #include "../../meta/concepts.h"
 #include "../../meta/formatting.h"
 #include "../../meta/storage_policy.h"
+
+#include "flexi_string_policy.h"
+#include "flexi_string_concepts.h"
+#include "flexi_string_requests.h"
+#include "flexi_string_storage.h"
+#include "flexi_string_helpers.h"
 
 // Flexi string
 //
@@ -181,10 +181,11 @@ public:
   using readonly_t = basic_flexi_string<const value_type, Policy>;
 
   // The types for dynamic and unowned buffers.
-  using mutable_buffer_t = help::mutable_buffer_t;
-  using const_buffer_t = help::const_buffer_t;
   using buffer_t = help::buffer_t;
   using unowned_buffer_t = help::unowned_buffer_t;
+
+  using mutable_buffer_t = help::mutable_buffer_t;
+  using const_buffer_t = help::const_buffer_t;
 
   // The number of characters the inline buffer holds, terminator excluded.
   static constexpr size_t inline_buffer_capacity =
@@ -196,7 +197,7 @@ private:
   static_assert(storage_t::min_owned_capacity <= inline_buffer_capacity + 1,
       "a buffer too small to be owned must fit the inline buffer");
 
-  // Private access between the two families and between policies.
+  // Private access between the two families and among policies.
   template<CharType OtherCharT, flexi_string_policy OtherPolicy>
   friend class basic_flexi_string;
 

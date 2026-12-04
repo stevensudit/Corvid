@@ -34,15 +34,16 @@
 #include <type_traits>
 #include <utility>
 
-#include "flexi_string_concepts.h"
-#include "flexi_string_policy.h"
-#include "flexi_string_storage.h"
 #include "../cstring_view.h"
 #include "../opt_string_view.h"
 #include "../string_buffer.h"
 #include "../../meta/concepts.h"
 #include "../../meta/containers.h"
 #include "../../meta/crossplatform.h"
+
+#include "flexi_string_policy.h"
+#include "flexi_string_concepts.h"
+#include "flexi_string_storage.h"
 
 // Flexi string helpers
 //
@@ -81,10 +82,11 @@ struct flexi_string_helpers {
   using mutable_t = basic_flexi_string<value_type, Policy>;
 
   // The type of a dynamic buffer for this string.
-  using mutable_buffer_t = string_buffer<value_type>;
-  using const_buffer_t = string_buffer<const CharT>;
   using buffer_t = string_buffer<CharT>;
   using unowned_buffer_t = string_buffer_unowned<CharT>;
+
+  using mutable_buffer_t = string_buffer<value_type>;
+  using const_buffer_t = string_buffer<const CharT>;
 
   // The number of characters the inline buffer holds, terminator excluded.
   static constexpr size_t inline_buffer_capacity =

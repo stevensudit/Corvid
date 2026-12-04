@@ -27,6 +27,7 @@
 #include "../cstring_view.h"
 #include "../string_buffer.h"
 #include "../../meta/concepts.h"
+
 #include "flexi_string_concepts.h"
 
 // Flexi string storage

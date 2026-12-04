@@ -21,6 +21,7 @@
 #include <type_traits>
 
 #include "../../meta/concepts.h"
+
 #include "flexi_string_policy.h"
 
 // Flexi string concepts
