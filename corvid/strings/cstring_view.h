@@ -97,6 +97,10 @@ constexpr bool
 // last character to ensure that it's the terminator, adjusting the length to
 // exclude it. If the terminator is not found, the constructor will throw.
 //
+// Where throwing is unwanted, the constructor from a `std::string_view` takes
+// a fallback `basic_cstring_view` as a second argument. That form never
+// throws. If the terminator is not found, the fallback becomes the value.
+//
 // Notes:
 //
 // Can be explicitly cast from `std::string_view` (with the above proviso about
@@ -181,6 +185,14 @@ public:
       : basic_cstring_view{std::to_address(first),
             static_cast<size_type>(last - first)} {}
 
+  // Risky construction with a fallback.
+  //
+  // The input must extend to include its terminator, as above. When it does
+  // not, the view is `fallback` instead, and nothing is thrown.
+  constexpr explicit basic_cstring_view(view_t sv,
+      basic_cstring_view fallback) noexcept
+      : base{from_sv(sv, fallback)} {}
+
   // Optional as null. Explicit exactly when construction from `U` itself
   // would be, since a risky payload stays risky inside an `optional`.
   template<typename U>
@@ -224,6 +236,15 @@ private:
 
     // Ensure terminator is there, and then exclude it from length.
     if (sv.back()) throw std::invalid_argument{"cstring_view arg"};
+    sv.remove_suffix(1);
+    return sv;
+  }
+
+  // Likewise, but with `fallback` as the result wherever that one throws.
+  [[nodiscard]] static constexpr view_t
+  from_sv(view_t sv, basic_cstring_view fallback) noexcept {
+    if (sv.empty()) return sv.data() ? fallback.view() : sv;
+    if (sv.back()) return fallback.view();
     sv.remove_suffix(1);
     return sv;
   }

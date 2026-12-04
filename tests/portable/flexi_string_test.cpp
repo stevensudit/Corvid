@@ -2774,10 +2774,12 @@ TEMPLATE_TEST_CASE("Buffer exchange", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(s.null());
     CHECK(null_buffer.c_view().null());
   }
-  // `c_view` promises a terminator, so it throws when there is none.
+  // `c_view` promises a terminator, so it gives a null view when there is
+  // none.
   if (true) {
     auto buffer = make_buffer<C>(TXT("abc"), 8);
-    CHECK_THROWS_AS((void)buffer.c_view(), std::invalid_argument);
+    static_assert(noexcept(buffer.c_view()));
+    CHECK(buffer.c_view().null());
     buffer.overwrite(view_t{TXT("abc")});
     const auto terminated = buffer.c_view();
     CHECK(terminated.c_str() == buffer.data.get());
@@ -3042,9 +3044,9 @@ TEMPLATE_TEST_CASE("Storage buffers", "[FlexiStringTest]", STRING_CHARS) {
     CHECK(taker.data() == text.data());
     CHECK(taker.size() == text.size());
   }
-  // `become_owned` takes the allocation from an owning buffer, which is left
-  // null, and `release` hands it back as one, leaving the storage null. The
-  // allocation is freed once, by the buffer that `release` returned.
+  // `attach` takes the allocation from an owning buffer, which is left null,
+  // and `detach` hands it back as one, leaving the storage null. The
+  // allocation is freed once, by the buffer that `detach` returned.
   if (true) {
     auto fresh = help::allocate(64, text);
     const auto* const data = fresh.data.get();

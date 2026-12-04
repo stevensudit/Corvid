@@ -182,12 +182,12 @@ struct string_buffer {
 
   // The text, as a view that promises a terminator.
   //
-  // Throws `std::invalid_argument` when the text is not terminated, which a
-  // mutable buffer need not be.
-  [[nodiscard]] constexpr cview_t c_view() const {
+  // The view is null when the text is not terminated, which a mutable buffer
+  // need not be, and when the buffer is null.
+  [[nodiscard]] constexpr cview_t c_view() const noexcept {
     if (!data) return {};
     assert(string_size < buffer_size);
-    return cview_t{view_t(data.get(), string_size + 1)};
+    return cview_t{view_t(data.get(), string_size + 1), {}};
   }
 
   [[nodiscard]] constexpr auto text() noexcept {

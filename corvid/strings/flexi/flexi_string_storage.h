@@ -17,7 +17,6 @@
 
 #pragma once
 #include <cassert>
-#include <concepts>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -54,8 +53,8 @@ namespace corvid { inline namespace flexistring { namespace implementation {
 // `basic_flexi_string` that holds it owns the buffer and frees it, whatever
 // the representation.
 //
-// A dynamic buffer enters through `become_owned` and leaves through `release`,
-// each of which moves the ownership along with the buffer.
+// A dynamic buffer enters through `attach` and leaves through `detach`, each
+// of which moves the ownership along with the buffer.
 //
 // The pointer is null for a null string and points at `buf_` in inline mode.
 // Otherwise `cap_` is 0 for a Static borrow, 1 for an Unchecked one, and the
@@ -236,13 +235,11 @@ public:
     } else if (other.is_owned()) {
       attach(other.detach());
     } else {
-      // A borrow moves as it is, under the promise it was made with, and only
-      // a storage of this type can hold one.
-      if constexpr (std::same_as<OtherCharT, CharT>) {
-        ptr_ = other.ptr_;
-        size_ = other.size_;
-        cap_ = other.cap_;
-      }
+      if constexpr (std::is_const_v<CharT>)
+        become_borrowed(other.buffer().c_view(),
+            other.is_static()
+                ? borrow_type::static_borrow
+                : borrow_type::unchecked_borrow);
     }
     other.become_null();
   }

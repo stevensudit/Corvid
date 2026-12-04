@@ -249,6 +249,40 @@ TEST_CASE("Construction", "[CStringViewTest]") {
     CHECK(v.c_str() != nullptr);
     CHECK(v.data() != v.data() + v.size());
   }
+  // Construct cstring_view on string_view with a fallback.
+  if (true) {
+    static_assert(std::is_nothrow_constructible_v<cstring_view,
+        std::string_view, cstring_view>);
+    const auto fallback = "fallback"_csv;
+
+    // A terminated view is taken, and the fallback is ignored.
+    // NOLINTNEXTLINE(bugprone-string-constructor)
+    const std::string_view sv("abc", 4);
+    const cstring_view v(sv, fallback);
+    CHECK(v == "abc"sv);
+    CHECK(v.data() == sv.data());
+
+    // A view with no terminator gives the fallback.
+    const std::string_view svbad("abc");
+    const cstring_view bad(svbad, fallback);
+    CHECK(bad.same(fallback));
+    CHECK(bad.data() == fallback.data());
+
+    // So does an empty view that is not null, which has no room for one.
+    // NOLINTNEXTLINE(readability-redundant-string-init): non-null empty.
+    const std::string_view svempty("");
+    CHECK(cstring_view(svempty, fallback).same(fallback));
+
+    // A null view is valid, so it stays null.
+    CHECK(cstring_view(std::string_view{}, fallback).null());
+
+    // The fallback may itself be null.
+    CHECK(cstring_view(svbad, {}).null());
+
+    static constexpr char chars[]{'a', 'b', 'c', '\0'};
+    static_assert(cstring_view(std::string_view(chars, 4), {}) == "abc"sv);
+    static_assert(cstring_view(std::string_view(chars, 3), {}).null());
+  }
   // Construct string_view on it/end.
   if (true) {
     std::span<const char> r{"abc"};
