@@ -280,8 +280,8 @@ struct flexi_string_helpers {
 #pragma endregion
 #pragma region Allocation
 
-  // Make a buffer with room for `capacity` characters, as
-  // `string_buffer::make` does, after checking that a string can be that long.
+  // Allocate a `string_buffer` of `capacity`, filling it with `text` if
+  // provided. A thin wrapper that adds a size check.
   [[nodiscard]] static constexpr auto allocate(size_t capacity) {
     check_against_max_length(capacity);
     return string_buffer<value_type>::make(capacity);
@@ -316,10 +316,8 @@ struct flexi_string_helpers {
     // never owned.
     PRAGMA_GCC_DIAG(push)
     PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
-    if (st.is_owned()) {
-      // The buffer is freed when its owner is destroyed.
-      const auto owner = st.detach();
-    }
+    // Ignore returned buffer so that it is immediately destroyed.
+    if (st.is_owned()) std::ignore = st.detach();
     PRAGMA_GCC_DIAG(pop)
   }
 
@@ -328,12 +326,22 @@ struct flexi_string_helpers {
   // `fresh` must be terminated and large enough for `st` to own.
   static constexpr void
   replace_buffer(storage_t& st, buffer_t&& fresh) noexcept {
+    // A buffer with no terminator has a null `c_view`.
+    assert(!fresh.c_view().null());
     dealloc_owned(st);
     st.attach(std::move(fresh));
   }
 
-  // Whether `borrower` borrows characters that `owner` holds in its inline
-  // or dynamic buffer, or in its inline buffer alone.
+  // Whether one string borrows its characters from another string's buffer,
+  // for use in assertions.
+  //
+  // It is true when `borrower` has borrowed text that points into the inline
+  // or dynamic buffer of `owner`, anywhere within its capacity. Changing or
+  // freeing that buffer would then leave `borrower` dangling.
+  //
+  // It is false when `owner` has no buffer of its own, which is when it is
+  // null or is itself a borrower. It is also false during constant evaluation,
+  // which cannot compare the addresses.
   [[nodiscard]] static constexpr bool does_borrow_from(
       const storage_t& borrower, const storage_t& owner) noexcept {
     if (!borrower.is_borrowed()) return false;
@@ -345,13 +353,16 @@ struct flexi_string_helpers {
           view_t(owner.data(), owner.capacity()));
     }
   }
+
+  // Whether one string borrows its characters from another string's inline
+  // buffer, for use in assertions.
   [[nodiscard]] static constexpr bool does_borrow_from_inline(
       const storage_t& borrower, const storage_t& owner) noexcept {
     return owner.is_inline() && does_borrow_from(borrower, owner);
   }
 
-  // Null strings that are about to hold `count` characters are put in inline
-  // mode and left empty, when they fit there.
+  // Make null strings that are about to hold `count` characters inline and
+  // empty.
   static constexpr void
   null_to_inline_if_fits(storage_t& st, size_t count) noexcept {
     if (st.is_null() && (count <= inline_buffer_capacity))
@@ -364,6 +375,7 @@ struct flexi_string_helpers {
   // `capacity` must be at least the size of the value. A buffer that `st`
   // owned is freed.
   static constexpr void reallocate(storage_t& st, size_t capacity) {
+    assert(capacity >= st.size());
     replace_buffer(st, allocate(capacity, st.view()));
   }
 
@@ -374,14 +386,17 @@ struct flexi_string_helpers {
   // `write` is handed the room it may fill, which is all of the buffer that
   // the kept characters do not need, and returns how many characters it
   // produced. It may read from the current value, which is freed only
-  // afterwards. `replace` must lie within the value, and `capacity` must be at
-  // least the number of characters kept.
+  // afterwards. `replace` must lie within the value, and `capacity` must be
+  // enough to fit the characters kept.
   static constexpr void reallocate_replacing(storage_t& st, size_t capacity,
       const_span_t replace, InvocableR<size_t, span_t> auto&& write) {
     const const_span_t kept(st.span());
     const const_span_t head(kept.data(), replace.data());
     const const_span_t tail(replace.data() + replace.size(),
         kept.data() + kept.size());
+    assert((replace.data() >= kept.data()) &&
+           (replace.data() + replace.size() <= kept.data() + kept.size()));
+    assert(capacity >= head.size() + tail.size());
     auto fresh = allocate(capacity);
     fresh.overwrite([&](span_t to) {
       copy_chars(to.first(head.size()), head);
@@ -480,6 +495,7 @@ struct flexi_string_helpers {
       mutable_t& s, size_t limit, std::predicate<value_type> auto is_stop)
   requires(!is_readonly)
   {
+    assert(!s.null() && s.empty());
     // The whole capacity is exposed, so that storing a character is one
     // write, and the size is set once at the end.
     s.resize_uninitialized(s.capacity());
