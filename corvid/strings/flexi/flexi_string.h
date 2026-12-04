@@ -314,14 +314,14 @@ public:
       implementation::static_borrow<value_type> source) noexcept
   requires is_readonly
   {
-    st_.become_borrowed(source.text.data(), source.text.size(),
+    st_.become_borrowed(source.text,
         implementation::borrow_type::static_borrow);
   }
   constexpr basic_flexi_string(
       implementation::unchecked_borrow<value_type> source) noexcept
   requires is_readonly
   {
-    st_.become_borrowed(source.text.data(), source.text.size(),
+    st_.become_borrowed(source.text,
         implementation::borrow_type::unchecked_borrow);
   }
 
@@ -812,9 +812,7 @@ public:
   [[nodiscard]] constexpr buffer_t detach() {
     if (null()) return {};
     if (!st_.is_owned()) help::make_owned(st_);
-    auto buffer = buffer_t::adopt(st_.owned_buffer());
-    st_.become_null();
-    return buffer;
+    return st_.detach();
   }
 
 #pragma endregion
@@ -1511,7 +1509,7 @@ private:
     if constexpr (is_readonly) {
       if (other.st_.is_static()) {
         help::dealloc_owned(st_);
-        st_.become_borrowed(other.data(), other.size(),
+        st_.become_borrowed(other.c_view(),
             implementation::borrow_type::static_borrow);
         return *this;
       }

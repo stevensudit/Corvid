@@ -2962,6 +2962,118 @@ TEMPLATE_TEST_CASE("Storing through a writer", "[FlexiStringTest]",
 }
 
 #pragma endregion
+#pragma region Storage buffers
+
+TEMPLATE_TEST_CASE("Storage buffers", "[FlexiStringTest]", STRING_CHARS) {
+  using C = TestType;
+  using help = implementation::flexi_string_helpers<const C,
+      flexi_string_policy::basic>;
+  using storage_t = help::storage_t;
+  using cview_t = help::cview_t;
+  using implementation::borrow_type;
+
+  static_assert(
+      std::same_as<decltype(std::declval<const storage_t&>().buffer()),
+          string_buffer_unowned<const C>>);
+  static_assert(std::same_as<decltype(std::declval<storage_t&>().detach()),
+      string_buffer<const C>>);
+
+  const cview_t text{TXT("abc")};
+
+  // A null string has a null buffer.
+  if (true) {
+    const storage_t st;
+    const auto [buffer, ownership] = st.buffer_and_ownership();
+    CHECK(buffer.null());
+    CHECK(buffer.string_size == 0);
+    CHECK(buffer.buffer_size == 0);
+    CHECK(ownership == string_ownership::null_ptr);
+  }
+  // The buffer of an inline string is all of the inline buffer.
+  if (true) {
+    storage_t st;
+    help::store(st, 1, [](std::span<C> room) {
+      room[0] = CHR('x');
+      return 1UZ;
+    });
+    const auto [buffer, ownership] = st.buffer_and_ownership();
+    CHECK(buffer.data.get() == st.data());
+    CHECK(buffer.string_size == 1);
+    CHECK(buffer.buffer_size == help::inline_buffer_capacity + 1);
+    CHECK(ownership == string_ownership::inline_buffer);
+  }
+  // The buffer of a borrowed string is its characters and their terminator,
+  // and the ownership tells the two promises apart.
+  if (true) {
+    storage_t st;
+    st.become_borrowed(text, borrow_type::unchecked_borrow);
+    const auto [buffer, ownership] = st.buffer_and_ownership();
+    CHECK(buffer.data.get() == text.data());
+    CHECK(buffer.string_size == text.size());
+    CHECK(buffer.buffer_size == text.size() + 1);
+    CHECK(buffer.c_view() == text);
+    CHECK(ownership == string_ownership::unchecked_borrow);
+
+    st.become_borrowed(text, borrow_type::static_borrow);
+    CHECK(st.buffer().data.get() == text.data());
+    CHECK(st.ownership() == string_ownership::static_borrow);
+  }
+  // Borrowing a null view gives a null string, and borrowing an empty one
+  // does not.
+  if (true) {
+    storage_t st;
+    st.become_borrowed(text, borrow_type::static_borrow);
+    st.become_borrowed(cview_t{}, borrow_type::static_borrow);
+    CHECK(st.is_null());
+
+    st.become_borrowed(cview_t{TXT("")}, borrow_type::static_borrow);
+    CHECK(st.is_static());
+    CHECK(st.size() == 0);
+    CHECK(st.buffer().buffer_size == 1);
+  }
+  // A borrow keeps its promise when another storage takes it.
+  if (true) {
+    storage_t st;
+    st.become_borrowed(text, borrow_type::unchecked_borrow);
+    storage_t taker;
+    taker.take(st);
+    CHECK(st.is_null());
+    CHECK(taker.is_unchecked());
+    CHECK(taker.data() == text.data());
+    CHECK(taker.size() == text.size());
+  }
+  // `become_owned` takes the allocation from an owning buffer, which is left
+  // null, and `release` hands it back as one, leaving the storage null. The
+  // allocation is freed once, by the buffer that `release` returned.
+  if (true) {
+    auto fresh = help::allocate(64, text);
+    const auto* const data = fresh.data.get();
+    storage_t st;
+    CHECK(counts_in([&] {
+      st.attach(std::move(fresh));
+    }) == allocation_counts{0, 0});
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    CHECK(fresh.null());
+
+    const auto [buffer, ownership] = st.buffer_and_ownership();
+    CHECK(buffer.data.get() == data);
+    CHECK(buffer.string_size == text.size());
+    CHECK(buffer.buffer_size == 65);
+    CHECK(ownership == string_ownership::dynamic_buffer);
+
+    string_buffer<const C> released;
+    CHECK(
+        counts_in([&] { released = st.detach(); }) == allocation_counts{0, 0});
+    CHECK(st.is_null());
+    CHECK(released.data.get() == data);
+    CHECK(released.string_size == text.size());
+    CHECK(released.buffer_size == 65);
+    CHECK(
+        counts_in([&] { released.data.reset(); }) == allocation_counts{0, 1});
+  }
+}
+
+#pragma endregion
 #pragma region Exception safety
 
 TEMPLATE_TEST_CASE("Exception safety", "[FlexiStringTest]", STRING_CHARS) {

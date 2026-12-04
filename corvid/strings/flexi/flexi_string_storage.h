@@ -17,12 +17,15 @@
 
 #pragma once
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
+#include "../cstring_view.h"
 #include "../string_buffer.h"
 #include "../../meta/concepts.h"
 #include "flexi_string_concepts.h"
@@ -47,9 +50,12 @@ namespace corvid { inline namespace flexistring { namespace implementation {
 //
 // It is a representation and not an owner, which is a deliberate departure
 // from resource acquisition is initialization (RAII). Its destructor frees
-// nothing, and a state that it leaves is forgotten, not released. The
+// nothing, and a state that it leaves is forgotten, not freed. The
 // `basic_flexi_string` that holds it owns the buffer and frees it, whatever
 // the representation.
+//
+// A dynamic buffer enters through `become_owned` and leaves through `release`,
+// each of which moves the ownership along with the buffer.
 //
 // The pointer is null for a null string and points at `buf_` in inline mode.
 // Otherwise `cap_` is 0 for a Static borrow, 1 for an Unchecked one, and the
@@ -63,6 +69,7 @@ public:
   using value_type = std::remove_const_t<CharT>;
   using traits_type = std::char_traits<value_type>;
   using view_t = std::basic_string_view<value_type>;
+  using cview_t = basic_cstring_view<view_t>;
   using buffer_t = string_buffer<CharT>;
   using unowned_buffer_t = string_buffer_unowned<CharT>;
 
@@ -119,10 +126,21 @@ public:
     return is_owned() ? cap_ : size_;
   }
 
-  // The dynamic buffer of a string that owns one.
-  [[nodiscard]] constexpr unowned_buffer_t owned_buffer() const noexcept {
-    assert(is_owned());
-    return {.data{ptr_}, .string_size = size_, .buffer_size = cap_ + 1};
+  // The buffer that holds the characters, wherever it is, described as one
+  // that frees nothing.
+  //
+  // Its `buffer_size` is the capacity and a terminator. A borrowed string has
+  // no room beyond its characters, and a null string gives a null buffer.
+  [[nodiscard]] constexpr unowned_buffer_t buffer() const noexcept {
+    if (is_null()) return {};
+    return {.data{ptr_}, .string_size = size_, .buffer_size = capacity() + 1};
+  }
+
+  // The buffer, as `buffer` describes it, with the ownership that says where
+  // it came from.
+  [[nodiscard]] constexpr std::pair<unowned_buffer_t, string_ownership>
+  buffer_and_ownership() const noexcept {
+    return {buffer(), ownership()};
   }
 
 #pragma endregion
@@ -153,30 +171,40 @@ public:
     return buf_;
   }
 
-  // Own `buffer`, which must have room for `min_owned_capacity` characters
-  // and a terminator.
-  constexpr void become_owned(unowned_buffer_t&& buffer) noexcept {
+  // Take over `buffer`, which is left null.
+  //
+  // It must have room for `min_owned_capacity` characters and a terminator.
+  constexpr void attach(buffer_t&& buffer) noexcept {
     assert(buffer.data && (buffer.string_size < buffer.buffer_size) &&
            (buffer.buffer_size > min_owned_capacity));
-    ptr_ = buffer.data.get();
+    assert(!is_owned());
     size_ = buffer.string_size;
     cap_ = buffer.buffer_size - 1;
+    ptr_ = buffer.data.release();
+  }
+
+  // Give up the dynamic buffer, returning it as one that frees itself.
+  //
+  // The string must own one, and is left null.
+  [[nodiscard]] constexpr buffer_t detach() noexcept {
+    assert(is_owned());
+    auto released = buffer_t::adopt(buffer());
+    become_null();
+    return released;
   }
 
   // Borrow `text`, under the promise that `borrow` names.
   //
-  // A null `text` gives a null string, and its `size` must be 0.
-  constexpr void become_borrowed(const value_type* text, size_t size,
-      borrow_type borrow) noexcept
+  // A null `text` gives a null string.
+  constexpr void become_borrowed(cview_t text, borrow_type borrow) noexcept
   requires std::is_const_v<CharT>
   {
-    assert(text || !size);
-    if (!text) {
+    if (text.null()) {
       become_null();
       return;
     }
-    ptr_ = text;
-    size_ = size;
+    ptr_ = text.data();
+    size_ = text.size();
     cap_ = (borrow == borrow_type::static_borrow)
                ? static_borrow_flag
                : unchecked_borrow_flag;
@@ -206,13 +234,15 @@ public:
       const auto size = other.size();
       traits_type::copy(become_inline(size), other.data(), size + 1);
     } else if (other.is_owned()) {
-      become_owned(other.owned_buffer());
+      attach(other.detach());
     } else {
-      if constexpr (std::is_const_v<CharT>)
-        become_borrowed(other.data(), other.size(),
-            other.is_static()
-                ? borrow_type::static_borrow
-                : borrow_type::unchecked_borrow);
+      // A borrow moves as it is, under the promise it was made with, and only
+      // a storage of this type can hold one.
+      if constexpr (std::same_as<OtherCharT, CharT>) {
+        ptr_ = other.ptr_;
+        size_ = other.size_;
+        cap_ = other.cap_;
+      }
     }
     other.become_null();
   }

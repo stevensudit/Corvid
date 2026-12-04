@@ -278,17 +278,15 @@ struct flexi_string_helpers {
 #pragma endregion
 #pragma region Storage
 
-  // Free the dynamic buffer, if `st` owns one, without changing the state.
-  //
-  // The caller moves `st` to a new state next.
-  static constexpr void dealloc_owned(const storage_t& st) noexcept {
+  // Free the dynamic buffer, if `st` owns one, which leaves it null.
+  static constexpr void dealloc_owned(storage_t& st) noexcept {
     // gcc -Wfree-nonheap-object: false positive, since a borrowed string is
     // never owned.
     PRAGMA_GCC_DIAG(push)
     PRAGMA_GCC_IGNORED("-Wfree-nonheap-object")
     if (st.is_owned()) {
       // The buffer is freed when its owner is destroyed.
-      const auto owner = buffer_t::adopt(st.owned_buffer());
+      const auto owner = st.detach();
     }
     PRAGMA_GCC_DIAG(pop)
   }
@@ -299,7 +297,7 @@ struct flexi_string_helpers {
   static constexpr void
   replace_buffer(storage_t& st, buffer_t&& fresh) noexcept {
     dealloc_owned(st);
-    st.become_owned(fresh.release());
+    st.attach(std::move(fresh));
   }
 
   // Whether `borrower` borrows characters that `owner` holds in its inline
@@ -377,7 +375,7 @@ struct flexi_string_helpers {
   requires is_readonly
   {
     dealloc_owned(st);
-    st.become_borrowed(empty_cstr(), 0, borrow_type::static_borrow);
+    st.become_borrowed(cview_t{empty_cstr()}, borrow_type::static_borrow);
   }
 
   // Store a new value in `st`, which belongs to a `readonly_string`, calling
