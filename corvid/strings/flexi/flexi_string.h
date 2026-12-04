@@ -1651,6 +1651,13 @@ private:
     const auto hole = result.subspan(replace_pos, text.size());
     const auto new_tail = result.subspan(replace_pos + text.size());
     const auto old_tail = old.subspan(replace_pos + replace_old.size());
+    // TODO: Revisit which text goes to `replace_from_self`, which requires it
+    // to lie within the value. `does_overlap` also accepts text that only
+    // touches the value or runs past its end into unused capacity, such as a
+    // view kept from before a shrink. That text trips the helper's assert, and
+    // without asserts it is read from the wrong place when the result is
+    // longer. One fix is to send only text wholly within the value to the
+    // helper, and to copy any other overlapping text first.
     if (!text.size() || !help::does_overlap(text, st_.view())) {
       help::move_chars(new_tail, old_tail);
       help::copy_chars(hole, text);
@@ -1660,7 +1667,7 @@ private:
       help::move_chars(new_tail, old_tail);
       help::copy_chars(hole, copy.text());
     } else {
-      help::replace_from_self(replace_old, text, old_tail);
+      help::replace_from_self(old, replace_old, text);
     }
     st_.set_size(new_size);
     buffer[new_size] = value_type{};

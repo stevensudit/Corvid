@@ -2964,6 +2964,48 @@ TEMPLATE_TEST_CASE("Storing through a writer", "[FlexiStringTest]",
 }
 
 #pragma endregion
+#pragma region Replacing from the same buffer
+
+TEMPLATE_TEST_CASE("Replacing from the same buffer", "[FlexiStringTest]",
+    STRING_CHARS) {
+  using C = TestType;
+  using help =
+      implementation::flexi_string_helpers<C, flexi_string_policy::basic>;
+  using view_t = std::basic_string_view<C>;
+
+  // Every part of a short string is replaced by every part of the same
+  // string, which covers text that lies before, across, and after each of
+  // the removed part and the tail, for results that are shorter, longer, and
+  // the same length. A `std::basic_string` given a copy of the text is the
+  // oracle.
+  constexpr auto size = 8UZ;
+  const auto original = make_text<C>(size);
+  size_t mismatches{};
+  size_t cases{};
+  for (const auto pos : iota(size + 1)) {
+    for (const auto removed_count : iota(size - pos + 1)) {
+      for (const auto from : iota(size + 1)) {
+        for (const auto inserted_count : iota(size - from + 1)) {
+          auto expected = original;
+          expected.replace(pos, removed_count,
+              original.substr(from, inserted_count));
+
+          std::array<C, (2 * size) + 1> buffer{};
+          std::ranges::copy(original, buffer.begin());
+          const std::span whole(buffer.data(), size);
+          help::replace_from_self(whole, whole.subspan(pos, removed_count),
+              view_t(buffer.data() + from, inserted_count));
+
+          ++cases;
+          if (view_t(buffer.data(), expected.size()) != expected) ++mismatches;
+        }
+      }
+    }
+  }
+  CHECK(cases == 2025);
+  CHECK(mismatches == 0);
+}
+
 #pragma region Storage buffers
 
 TEMPLATE_TEST_CASE("Storage buffers", "[FlexiStringTest]", STRING_CHARS) {

@@ -223,38 +223,58 @@ struct flexi_string_helpers {
     }
   }
 
-  // Replace the characters of `hole` with `text`, which lies in the same
-  // buffer, moving the characters of `tail`.
+  // Replace part of a string, in place, with text taken from that same string.
   //
-  // `tail` must begin where `hole` ends, and the buffer must have room for the
-  // result.
-  static constexpr void
-  replace_from_self(span_t hole, view_t text, span_t tail) noexcept {
-    assert(tail.data() == hole.data() + hole.size());
-    const auto removed = hole.size();
-    const auto added = text.size();
-    const span_t new_hole(hole.data(), added);
-    const span_t new_tail(hole.data() + added, tail.size());
+  // `whole` is the string as it stands, `removed` is the part of it that goes
+  // away, and `inserted` is what takes its place. The characters of `whole`
+  // that follow `removed` are its tail, which moves to follow `inserted`:
+  //
+  //   before:  [ head | removed | tail ]
+  //   after:   [ head | inserted | tail ]
+  //
+  // Both `removed` and `inserted` must lie within `whole`. `inserted` may
+  // overlap any of the three parts. The buffer must have room for the result,
+  // which may be longer than `whole`. No terminator is written.
+  //
+  // Text from anywhere else must not be passed. The characters of `inserted`
+  // are found by where they are once the tail has moved, which is only right
+  // for text that is part of `whole`.
+  static constexpr void replace_from_self(span_t whole, const_span_t removed,
+      view_t inserted) noexcept {
+    assert((removed.data() >= whole.data()) &&
+           (removed.data() + removed.size() <= whole.data() + whole.size()));
+    assert((inserted.data() >= whole.data()) &&
+           (inserted.data() + inserted.size() <= whole.data() + whole.size()));
+    const auto pos = static_cast<size_t>(removed.data() - whole.data());
+    const auto old_tail = whole.subspan(pos + removed.size());
+    const span_t target(whole.data() + pos, inserted.size());
+    const span_t new_tail(target.data() + target.size(), old_tail.size());
 
-    // A source that is no longer than the hole is copied before the tail
-    // moves down over it.
-    if (added <= removed) move_chars(new_hole, text);
-    if (added != removed) move_chars(new_tail, tail);
-    if (added <= removed) return;
-
-    // The tail has moved up by `shift`, and any of the source that was in
-    // it has moved too.
-    const auto shift = added - removed;
-    const auto* const old_tail = tail.data();
-    if (text.data() + added <= old_tail) {
-      move_chars(new_hole, text);
-    } else if (text.data() >= old_tail) {
-      copy_chars(new_hole, const_span_t(text.data() + shift, added));
-    } else {
-      const auto before = static_cast<size_t>(old_tail - text.data());
-      move_chars(new_hole.first(before), const_span_t(text).first(before));
-      copy_chars(new_hole.subspan(before), new_tail.first(added - before));
+    // Text that is no longer than what it replaces is copied first, because
+    // the tail then moves down and may cover where the text was.
+    if (inserted.size() <= removed.size()) {
+      move_chars(target, inserted);
+      if (inserted.size() < removed.size()) move_chars(new_tail, old_tail);
+      return;
     }
+
+    // Longer text needs the tail moved up first, to make room.
+    //
+    // Any of the text that was in the tail moved up with it, by `shift`. So
+    // the text is taken in two pieces, either of which may be empty. The
+    // piece before the old start of the tail is still where it was, and the
+    // rest is `shift` characters higher.
+    move_chars(new_tail, old_tail);
+    const auto shift = inserted.size() - removed.size();
+    const auto before =
+        (inserted.data() >= old_tail.data())
+            ? 0UZ
+            : std::min(static_cast<size_t>(old_tail.data() - inserted.data()),
+                  inserted.size());
+    const const_span_t moved(inserted.data() + before + shift,
+        inserted.size() - before);
+    move_chars(target.first(before), const_span_t(inserted).first(before));
+    copy_chars(target.subspan(before), moved);
   }
 
 #pragma endregion
