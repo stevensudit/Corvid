@@ -441,27 +441,30 @@ struct flexi_string_helpers {
       InvocableR<size_t, span_t> auto&& write)
   requires is_readonly
   {
-    if (!min_capacity) {
-      borrow_empty(st);
-    } else if ((st.is_null() || st.is_inline()) &&
-               (min_capacity <= inline_buffer_capacity))
-    {
-      const span_t room(st.become_inline(0), inline_buffer_capacity);
-      const auto count = static_cast<size_t>(write(room));
-      assert(count <= room.size());
-      if (count)
-        st.become_inline(count)[count] = value_type{};
-      else
-        borrow_empty(st);
-    } else {
-      auto fresh =
-          allocate(std::max(min_capacity, calc_min_allocated_capacity()));
-      fresh.overwrite(write);
-      if (fresh.string_size)
-        replace_buffer(st, std::move(fresh));
-      else
-        borrow_empty(st);
+    if (min_capacity) {
+      if ((st.is_null() || st.is_inline()) &&
+          (min_capacity <= inline_buffer_capacity))
+      {
+        const span_t room(st.become_inline(0), inline_buffer_capacity);
+        const auto count = static_cast<size_t>(write(room));
+        assert(count <= room.size());
+        if (count) {
+          st.become_inline(count)[count] = value_type{};
+          return;
+        }
+      } else {
+        auto fresh =
+            allocate(std::max(min_capacity, calc_min_allocated_capacity()));
+        fresh.overwrite(write);
+        if (fresh.string_size) {
+          replace_buffer(st, std::move(fresh));
+          return;
+        }
+      }
     }
+
+    // Nothing was produced, so the value is the shared empty string.
+    borrow_empty(st);
   }
 
 #pragma endregion
