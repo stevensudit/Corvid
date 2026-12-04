@@ -30,7 +30,7 @@
 // Flexi string requests
 //
 // This header defines the functions whose results ask a string for something
-// other than an owned copy of a source. `borrow_static` and `borrow_unchecked`
+// other than a copy of a source. `borrow_static` and `borrow_unchecked`
 // ask a `readonly_string` to borrow, and `reserve_capacity` asks a
 // `flexi_string` constructor for an empty string with room to grow:
 //
@@ -100,9 +100,10 @@ void borrow_static(basic_flexi_string<CharT, Policy>&&) = delete;
 // copying it, with no durable commitment about how long it lives.
 //
 // The caller must keep the characters alive, in place, and terminated for as
-// long as that one string holds the borrow. A copy of the string owns its
-// characters, so the borrow does not spread. The sources accepted are those
-// of `borrow_static`.
+// long as that one string holds the borrow. A copy of the string makes a copy
+// of the characters, so the Unchecked borrow does not spread. Despite the
+// difference in semantics, the sources accepted are the same as those of
+// `borrow_static`.
 //
 //   readonly_string key{borrow_unchecked(line)};
 template<CharType CharT>

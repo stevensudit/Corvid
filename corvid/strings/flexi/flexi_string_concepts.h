@@ -36,7 +36,7 @@ namespace corvid { inline namespace flexistring {
 #pragma region string_ownership
 
 // The state of a string, which says where its characters are and whether the
-// string owns them.
+// string borrows them.
 //
 // These are the five states that the `basic_flexi_string` comment describes,
 // and `ownership` returns the current one. A `flexi_string` is never in

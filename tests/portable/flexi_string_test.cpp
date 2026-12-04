@@ -1601,6 +1601,25 @@ TEMPLATE_TEST_CASE("Copy assignment to a read-only string",
         CHECK(target.ownership() == string_ownership::dynamic_buffer);
     }
   }
+  // `assign` given a string of the same type does what copy assignment does
+  // in every cell, so it shares a Static source too.
+  for (const auto target_was : readonly_categories) {
+    for (const auto source_was : readonly_categories) {
+      if (source_was == string_ownership::inline_buffer) continue;
+      CAPTURE(target_was, source_was);
+      auto target = make_readonly<C>(target_was, TXT("xyz"));
+      auto assigned = make_readonly<C>(target_was, TXT("xyz"));
+      const auto source = make_readonly<C>(source_was, fox_text);
+
+      target = source;
+      assigned.assign(source);
+
+      CHECK(assigned.ownership() == target.ownership());
+      CHECK(assigned.same(target));
+      if (source_was == string_ownership::static_borrow)
+        CHECK(assigned.data() == source.data());
+    }
+  }
   // An empty source that is not null gives the shared empty string in every
   // row, and so does `clear`.
   for (const auto target_was : readonly_categories) {

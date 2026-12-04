@@ -60,7 +60,8 @@
 //
 // - `flexi_string` is a mutable string with the `std::string` interface.
 // - `readonly_string` is a string whose characters cannot be edited through
-//   it, but which can be reassigned. It can own its buffer, or borrow one.
+//   it, but which can be reassigned. It can keep its characters in its own
+//   storage, or borrow them.
 //
 // The design, with the reasons for every rule, is in "flexi_string_design.md".
 // The headline features follow.
@@ -81,7 +82,7 @@
 //   std::map<readonly_string, int> m;
 //   m.emplace("no buffer is dynamically allocated for this long key"_rs, 1);
 //   readonly_string key{borrow_unchecked(line)};
-//   m.emplace(key, 2);  // the stored key is an owned copy
+//   m.emplace(key, 2);  // the stored key is a copy, not a borrow
 //
 // Null is a state of its own, distinct from empty, as in `cstring_view`:
 //
@@ -106,8 +107,8 @@ inline namespace flexistring {
 
 #pragma region basic_flexi_string
 
-// `basic_flexi_string` is a string that owns its characters, and in its
-// read-only family can also borrow them.
+// `basic_flexi_string` is a string that keeps its characters in its own
+// storage, and in its read-only family can also borrow them.
 //
 // A const-qualified `CharT` selects the read-only family, in the way that
 // `std::span<const T>` relates to `std::span<T>`. The two families are
@@ -135,7 +136,7 @@ inline namespace flexistring {
 // is moved.
 //
 // A `readonly_string` never writes to a buffer it already holds. Therefore,
-// assigning it a value that it must own always allocates a fresh buffer,
+// assigning it a value that it cannot borrow always allocates a fresh buffer,
 // unless the value fits the inline buffer and the rule above allows it.
 //
 // The class offers the strong exception guarantee: if a member throws, the
@@ -218,8 +219,8 @@ public:
 
   // Copy.
   //
-  // A Static borrow is shared, and anything else is copied into storage that
-  // the new string owns, whether inline or dynamic.
+  // A Static borrow is shared, and anything else is copied into the new
+  // string's storage, whether inline or dynamic.
   constexpr basic_flexi_string(const basic_flexi_string& other) {
     do_copy(other);
   }
@@ -427,14 +428,23 @@ public:
     return *this;
   }
 
-  // `assign` replaces the value with a copy of what its arguments describe,
-  // which are those of the `std::basic_string` overload set.
+  // `assign` replaces the value with what its arguments describe, which are
+  // those of the `std::basic_string` overload set.
   //
-  // A `readonly_string` always ends up owning the copy, even when the source
-  // is a Static string, so you need to explicitly use `borrow_static` or
-  // `borrow_unchecked` to avoid this. A null source makes the string null.
+  // Given a string of the same type, it does what the matching assignment
+  // operator does. A copied `readonly_string` therefore shares a Static
+  // source, and a moved string gives up its buffer, or has its characters
+  // copied when they are inline.
   //
-  // A `ch` of 0 is the NUL character, so `assign(count, 0)` fills with it.
+  // Given anything else, it copies. A `readonly_string` then holds a copy even
+  // when the characters are static, so you need to explicitly use
+  // `borrow_static` or `borrow_unchecked` to avoid this.
+  //
+  // A null source makes the string null. A `ch` of 0 is the NUL character, so
+  // `assign(count, 0)` fills with it.
+  constexpr basic_flexi_string& assign(const basic_flexi_string& other) {
+    return *this = other;
+  }
   constexpr basic_flexi_string& assign(basic_flexi_string&& other) noexcept {
     return *this = std::move(other);
   }
